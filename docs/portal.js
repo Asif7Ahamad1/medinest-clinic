@@ -160,7 +160,7 @@ async function refreshChat(){
 }
 async function renderAccounts(panel){
  const data=await portal('/accounts?offset='+accountOffset);if(activeTab!=='accounts')return;
- panel.replaceChildren(el('h2','Accounts & doctor approvals'),el('p','Review registrations. Approve only authorized demo doctor accounts. Email ownership and professional credentials are not verified by this application.'));
+ panel.replaceChildren(el('h2','Accounts & doctor approvals'),el('p','Review registrations. Approve only authorized doctor accounts. Email ownership and professional credentials are not verified by this application.'));
  const list=el('div',null,'request-list');
  for(const a of data.accounts){const card=el('article',null,'account-card');add(card,add(el('div',null,'card-row'),el('strong',a.name+' · '+a.role),el('span',a.approval,'chip '+a.approval)),el('p',a.email+(a.specialty?' · '+a.specialty:'')));
  if(a.role==='doctor'){const act=el('div',null,'actions');for(const status of ['approved','rejected'])if(a.approval!==status){act.append(button(status==='approved'?'Approve doctor':'Reject / suspend',async()=>{if(!confirm('Change doctor approval to '+status+'?'))return;try{await portal('/approve',{id:a.id,approval:status});await renderAccounts(panel)}catch(e){dashboardError(e)}},status==='approved'?'primary':'danger'))}card.append(act)}
@@ -171,8 +171,8 @@ function renderSecurity(panel){
  panel.replaceChildren(el('h2','Account security'),el('p','Your password is never displayed or saved in readable form. Sign out when using a shared device.'));
  const form=el('form',null,'book-form'),pass=el('input');pass.type='password';pass.required=true;pass.minLength=12;pass.maxLength=128;pass.autocomplete='current-password';
  const submit=el('button','Delete unused account','danger spacer');submit.type='submit';
- add(form,el('h3','Remove demo account'),el('p','Accounts without appointment history can be deleted. This action cannot be undone.'),add(el('label','Confirm password'),pass),submit);panel.append(form);
- form.onsubmit=async e=>{e.preventDefault();if(!confirm('Permanently delete this unused account?'))return;submit.disabled=true;try{await portal('/delete-account',{password:pass.value});endSession('Your unused demo account was deleted.')}catch(err){dashboardError(err)}finally{submit.disabled=false}};
+ add(form,el('h3','Remove unused account'),el('p','Accounts without appointment history can be deleted. This action cannot be undone.'),add(el('label','Confirm password'),pass),submit);panel.append(form);
+ form.onsubmit=async e=>{e.preventDefault();if(!confirm('Permanently delete this unused account?'))return;submit.disabled=true;try{await portal('/delete-account',{password:pass.value});endSession('Your unused account was deleted.')}catch(err){dashboardError(err)}finally{submit.disabled=false}};
 }
 async function renderLegacy(panel){
  const data=await api('/api/admin/appointments');if(activeTab!=='legacy')return;panel.replaceChildren(el('h2','Earlier bookings'),el('p','Legacy reference-based bookings from the previous version.'));
