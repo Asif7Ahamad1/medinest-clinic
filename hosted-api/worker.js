@@ -93,9 +93,20 @@ async function setup(req,env){
    return setupPage(200,'<p>Only the project owner can choose or reset the hosted administrator password.</p><a class="button" href="/signin-with-chatgpt?return_to=%2Fsetup">Sign in securely as owner</a>');
  }
  if(!ownerSignedIn(req,env))return setupPage(403,'<p>This page is restricted to the project owner.</p>');
- if(req.method==='GET')return setupPage(200,'<p>Choose a new strong password for the hosted MediNest administrator. This is separate from your local .env password.</p><form action="/setup" method="post"><label for="password">New password (12–128 characters)</label><input id="password" name="password" type="password" minlength="12" maxlength="128" required autocomplete="new-password"><label for="confirm">Confirm password</label><input id="confirm" name="confirm" type="password" minlength="12" maxlength="128" required autocomplete="new-password"><button type="submit">Save administrator password</button></form>');
- if(req.method!=='POST'||req.headers.get('Origin')!==new URL(req.url).origin||!String(req.headers.get('Content-Type')||'').startsWith('application/x-www-form-urlencoded'))return setupPage(403,'<p>Open this page directly to change the password.</p>');
- const params=new URLSearchParams(await boundedText(req,4096)),password=params.get('password')||'';
+ const ownerId=req.headers.get('oai-authenticated-user-id');
+ if(req.method==='GET'){
+   const csrf=random(32),now=Date.now();
+   await env.DB.batch([env.DB.prepare('DELETE FROM admin_setup_nonces WHERE expires<?').bind(now),env.DB.prepare('INSERT INTO admin_setup_nonces(token_hash,owner_id,expires) VALUES(?,?,?)').bind(await sha(csrf),ownerId,now+10*60*1000)]);
+   return setupPage(200,'<p>Choose a new strong password for the hosted MediNest administrator. This is separate from your local .env password.</p><form action="/setup" method="post"><input type="hidden" name="csrf" value="'+csrf+'"><label for="password">New password (12–128 characters)</label><input id="password" name="password" type="password" minlength="12" maxlength="128" required autocomplete="new-password"><label for="confirm">Confirm password</label><input id="confirm" name="confirm" type="password" minlength="12" maxlength="128" required autocomplete="new-password"><button type="submit">Save administrator password</button></form>');
+ }
+ const origin=req.headers.get('Origin');
+ // Strict no-referrer policy can cause a same-origin form to send Origin: null.
+ // Require a one-time nonce issued to the very same authenticated owner instead.
+ if(req.method!=='POST'||(origin!==null&&origin!=='null'&&origin!==new URL(req.url).origin)||!String(req.headers.get('Content-Type')||'').startsWith('application/x-www-form-urlencoded'))return setupPage(403,'<p>Open this page directly to change the password.</p><a class="button" href="/setup">Try again</a>');
+ const params=new URLSearchParams(await boundedText(req,4096)),password=params.get('password')||'',csrf=params.get('csrf')||'';
+ if(!/^[a-f0-9]{64}$/.test(csrf))return setupPage(403,'<p>Refresh this page and submit again.</p><a class="button" href="/setup">Try again</a>');
+ const consumed=await env.DB.prepare('DELETE FROM admin_setup_nonces WHERE token_hash=? AND owner_id=? AND expires>?').bind(await sha(csrf),ownerId,Date.now()).run();
+ if(!changes(consumed))return setupPage(403,'<p>This setup form has expired or was already submitted.</p><a class="button" href="/setup">Try again</a>');
  if(password.length<12||password.length>128||password!==params.get('confirm'))return setupPage(400,'<p>Passwords must match and contain 12–128 characters.</p><a class="button" href="/setup">Try again</a>');
  await limit(env.DB,'owner-setup',5);
  const salt=random(16),digest=await verifier(password,salt);

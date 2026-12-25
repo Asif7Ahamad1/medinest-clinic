@@ -8,7 +8,7 @@ const base='https://backend.example';
 const origin='https://asif7ahamad1.github.io';
 const owner='owner@example.invalid';
 function mockD1(db){const prepare=sql=>{const st=db.prepare(sql);return make([]);function make(args){return{bind:(...a)=>make(a),first:async()=>st.get(...args)||null,all:async()=>({results:st.all(...args)}),run:async()=>({meta:{changes:Number(st.run(...args).changes)}})}}};return{prepare,batch:async stmts=>Promise.all(stmts.map(s=>s.run()))}}
-before(()=>{raw=new DatabaseSync(':memory:');raw.exec(readFileSync(new URL('../schema.sql',import.meta.url),'utf8'));raw.exec(readFileSync(new URL('../portal-schema.sql',import.meta.url),'utf8'));env={DB:mockD1(raw),ADMIN_OWNER_EMAIL:owner,LEGACY_BOOKING_ENABLED:"true"}});
+before(()=>{raw=new DatabaseSync(':memory:');raw.exec(readFileSync(new URL('../schema.sql',import.meta.url),'utf8'));raw.exec(readFileSync(new URL('../portal-schema.sql',import.meta.url),'utf8'));raw.exec(readFileSync(new URL('../setup-nonce-schema.sql',import.meta.url),'utf8'));env={DB:mockD1(raw),ADMIN_OWNER_EMAIL:owner,LEGACY_BOOKING_ENABLED:"true"}});
 after(()=>raw.close());
 const date=(()=>{let d=new Date();d.setDate(d.getDate()+1);return d.toISOString().slice(0,10)})();
 const booking={doctorId:'d1',date,time:'09:00',alias:'Fictional Tester'};
@@ -27,9 +27,16 @@ test('CORS and health, public API collision and key-protected lookup/cancel',asy
 });
 test('owner-only admin password setup, salted verifier, login and logout',async()=>{
  let p=await worker.fetch(new Request(base+'/setup'),env);assert.equal(p.status,200);assert.match(await p.text(),/Sign in/);
- const form=new URLSearchParams({password:'fictional-test-secret-2026',confirm:'fictional-test-secret-2026'});
+ const ownerHeaders={'oai-authenticated-user-id':'owner-id','oai-authenticated-user-email':owner};
+ p=await worker.fetch(new Request(base+'/setup',{headers:ownerHeaders}),env);assert.equal(p.status,200);
+ const csrf=(await p.text()).match(/name="csrf" value="([a-f0-9]{64})"/)?.[1];assert.ok(csrf,'owner setup must issue a single-use CSRF token');
+ const form=new URLSearchParams({password:'fictional-test-secret-2026',confirm:'fictional-test-secret-2026',csrf});
  p=await worker.fetch(new Request(base+'/setup',{method:'POST',headers:{Origin:base,'oai-authenticated-user-id':'not-owner','oai-authenticated-user-email':'wrong@example.invalid'},body:form}),env);assert.equal(p.status,403);
- p=await worker.fetch(new Request(base+'/setup',{method:'POST',headers:{Origin:base,'oai-authenticated-user-id':'owner-id','oai-authenticated-user-email':owner},body:form}),env);assert.equal(p.status,200);
+ p=await worker.fetch(new Request(base+'/setup',{method:'POST',headers:{Origin:'https://evil.example',...ownerHeaders},body:form}),env);assert.equal(p.status,403);
+ p=await worker.fetch(new Request(base+'/setup',{method:'POST',headers:{Origin:'null',...ownerHeaders},body:new URLSearchParams({password:'wrong-password-12345',confirm:'wrong-password-12345'})}),env);assert.equal(p.status,403);
+ // The real owner browser sends Origin: null due to the page's strict no-referrer policy.
+ p=await worker.fetch(new Request(base+'/setup',{method:'POST',headers:{Origin:'null',...ownerHeaders},body:form}),env);assert.equal(p.status,200);
+ p=await worker.fetch(new Request(base+'/setup',{method:'POST',headers:{Origin:'null',...ownerHeaders},body:form}),env);assert.equal(p.status,403);
  assert.notEqual(raw.prepare('SELECT verifier FROM admin_config').get().verifier,'fictional-test-secret-2026');
  assert.equal((await api('/api/admin/appointments')).status,401);
  const login=await api('/api/admin/login',{password:'fictional-test-secret-2026'});assert.equal(login.status,200);assert.ok(login.data.token);

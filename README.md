@@ -57,6 +57,7 @@ clinic-scheduler/
 │   ├── worker.js          Portable Worker REST routes, auth and authorization
 │   ├── schema.sql         Original bookings and admin schema
 │   ├── portal-schema.sql  User, session, request, message tables/indexes
+│   ├── setup-nonce-schema.sql  Single-use owner setup form tokens
 │   └── tests/             Hosted API integration and security tests
 ├── db/schema.sql          Local SQLite legacy schema
 ├── portal-local.js        SQLite-to-D1 adapter; identical portal logic locally
