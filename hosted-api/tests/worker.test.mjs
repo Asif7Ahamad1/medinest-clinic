@@ -8,7 +8,7 @@ const base='https://backend.example';
 const origin='https://asif7ahamad1.github.io';
 const owner='owner@example.invalid';
 function mockD1(db){const prepare=sql=>{const st=db.prepare(sql);return make([]);function make(args){return{bind:(...a)=>make(a),first:async()=>st.get(...args)||null,all:async()=>({results:st.all(...args)}),run:async()=>({meta:{changes:Number(st.run(...args).changes)}})}}};return{prepare,batch:async stmts=>Promise.all(stmts.map(s=>s.run()))}}
-before(()=>{raw=new DatabaseSync(':memory:');raw.exec(readFileSync(new URL('../schema.sql',import.meta.url),'utf8'));env={DB:mockD1(raw),ADMIN_OWNER_EMAIL:owner}});
+before(()=>{raw=new DatabaseSync(':memory:');raw.exec(readFileSync(new URL('../schema.sql',import.meta.url),'utf8'));raw.exec(readFileSync(new URL('../portal-schema.sql',import.meta.url),'utf8'));env={DB:mockD1(raw),ADMIN_OWNER_EMAIL:owner,LEGACY_BOOKING_ENABLED:"true"}});
 after(()=>raw.close());
 const date=(()=>{let d=new Date();d.setDate(d.getDate()+1);return d.toISOString().slice(0,10)})();
 const booking={doctorId:'d1',date,time:'09:00',alias:'Fictional Tester'};
@@ -36,4 +36,69 @@ test('owner-only admin password setup, salted verifier, login and logout',async(
  const admin=await api('/api/admin/appointments',undefined,login.data.token);assert.equal(admin.status,200);assert.ok(!JSON.stringify(admin.data).includes('secret_hash'));
  assert.equal((await api('/api/admin/logout',{},login.data.token)).status,200);
  assert.equal((await api('/api/admin/appointments',undefined,login.data.token)).status,401);
+});
+
+test('portal authorizes roles and participant-only requests/chat with admin oversight', async()=>{
+ const prefix='/api/portal';
+ const register=(role,name,email)=>api(prefix+'/register',{role,name,email,password:'fake-password-12345',specialty:'General Medicine'});
+ const login=async(role,email)=>(await api(prefix+'/login',{role,email,password:'fake-password-12345'})).data;
+ assert.equal((await register('admin','Invalid Admin','invalid@example.invalid')).status,400);
+ assert.equal((await register('patient','Patient One','patient1@example.invalid')).status,201);
+ assert.equal((await register('patient','Patient Two','patient2@example.invalid')).status,201);
+ assert.equal((await register('doctor','Doctor One','doctor1@example.invalid')).status,201);
+ assert.equal((await register('doctor','Doctor Two','doctor2@example.invalid')).status,201);
+ const pt=await login('patient','patient1@example.invalid'), pt2=await login('patient','patient2@example.invalid');
+ const doc=await login('doctor','doctor1@example.invalid'), doc2=await login('doctor','doctor2@example.invalid');
+ assert.ok(doc.token && pt.token); assert.equal(doc.user.approval,'pending');
+ assert.equal((await api(prefix+'/doctors',undefined,pt.token)).data.doctors.length,0);
+ assert.equal((await api(prefix+'/requests',undefined,doc.token)).status,403);
+ const adm=(await api(prefix+'/admin-login',{password:'fictional-test-secret-2026'})).data.token;
+ assert.ok(adm);
+ for(const d of [doc,doc2])assert.equal((await api(prefix+'/approve',{id:d.user.id,approval:'approved'},adm)).status,200);
+ assert.equal((await api(prefix+'/doctors',undefined,pt.token)).data.doctors.length,2);
+ const request={doctorId:doc.user.id,date,time:'09:00'};
+ assert.equal((await api(prefix+'/requests',request)).status,401);
+ const book=await api(prefix+'/requests',request,pt.token);assert.equal(book.status,201);
+ assert.equal((await api(prefix+'/requests',request,pt2.token)).status,409);
+ const id=book.data.request.id;
+ assert.equal((await api(prefix+'/requests',undefined,doc.token)).data.requests.length,1);
+ assert.equal((await api(prefix+'/requests',undefined,doc2.token)).data.requests.length,0);
+ assert.equal((await api(prefix+'/requests',undefined,pt2.token)).data.requests.length,0);
+ assert.equal((await api(prefix+'/messages?id='+id,undefined,doc2.token)).status,404);
+ assert.equal((await api(prefix+'/messages',{id,text:'Unauthorized'},pt2.token)).status,404);
+ assert.equal((await api(prefix+'/messages',{id,text:'Hello doctor (fictional test)'},pt.token)).status,201);
+ assert.equal((await api(prefix+'/messages',{id,text:'Hello patient (fictional test)'},doc.token)).status,201);
+ assert.equal((await api(prefix+'/messages?id='+id,undefined,adm)).data.messages.length,2);
+ assert.equal((await api(prefix+'/status',{id,status:'accepted'},pt.token)).status,403);
+ assert.equal((await api(prefix+'/status',{id,status:'accepted'},doc.token)).status,200);
+ assert.equal((await api(prefix+'/status',{id,status:'completed'},doc2.token)).status,404);
+ assert.equal((await api(prefix+'/requests',undefined,adm)).data.requests.length,1);
+ assert.equal((await api(prefix+'/status',{id,status:'completed'},doc.token)).status,200);
+ assert.equal((await api(prefix+'/logout',{},pt.token)).status,200);
+ assert.equal((await api(prefix+'/requests',undefined,pt.token)).status,401);
+});
+
+test('login attempts are throttled and client cannot self-promote',async()=>{
+ const route='/api/portal';
+ const email='brute@example.invalid';
+ for(let attempt=0;attempt<6;attempt++){
+  const bad=await api(route+'/login',{role:'patient',email,password:'incorrect-secret-123'});
+  assert.equal(bad.status,401);
+ }
+ assert.equal((await api(route+'/login',{role:'patient',email,password:'incorrect-secret-123'})).status,429);
+ assert.equal((await api(route+'/register',{role:'patient',email:'hacker@example.invalid',name:'Fake Admin',password:'fake-password-12345',approval:'approved',isAdmin:true})).status,201);
+ const fake=(await api(route+'/login',{role:'patient',email:'hacker@example.invalid',password:'fake-password-12345'})).data;
+ assert.equal(fake.user.role,'patient');assert.equal((await api(route+'/accounts',undefined,fake.token)).status,403);
+ assert.equal((await api(route+'/approve',{id:fake.user.id,approval:'approved'},fake.token)).status,403);
+ assert.equal((await api(route+'/requests',undefined,'a'.repeat(64))).status,401);
+});
+
+test('public legacy booking is disabled and unused demo account can be removed',async()=>{
+ delete env.LEGACY_BOOKING_ENABLED;
+ assert.equal((await api('/api/appointments',booking)).status,403);
+ const email='delete-test@example.invalid',password='fictional-password-1234';
+ assert.equal((await api('/api/portal/register',{role:'patient',name:'QA demo',email,password})).status,201);
+ const login=(await api('/api/portal/login',{role:'patient',email,password})).data;
+ assert.equal((await api('/api/portal/delete-account',{password},login.token)).status,200);
+ assert.equal((await api('/api/portal/me',undefined,login.token)).status,401);
 });

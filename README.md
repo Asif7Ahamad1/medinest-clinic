@@ -1,119 +1,106 @@
-# MediNest — Doctor Appointment System
+# MediNest — Connected Care Portal
 
-**🌐 Live website:** [Open MediNest](https://asif7ahamad1.github.io/medinest-clinic/)
+**Live website:** [Open MediNest](https://asif7ahamad1.github.io/medinest-clinic/)
+**Author:** Asif Ahamad
 
-A responsive educational clinic-booking project by **Asif Ahamad**. It includes a public website connected to a hosted database, an optional offline browser demo, and a complete local full-stack application. All physicians and appointments are fictional; this is not a real medical service and must not be used for medical records.
+A responsive, full-stack educational doctor appointment and messaging system. The public GitHub Pages frontend uses a deployed HTTPS Cloudflare Worker with a shared D1 database. The complete project also runs locally in Node.js with SQLite and no third-party package installation.
 
-## What works
+> **Demo only:** use fictional display names, email addresses and chat messages. Not suitable for real patients, clinical records or emergencies. Doctor qualification and email ownership must be verified by a real provider before any clinical launch; this project is not independently security-audited or certified healthcare software.
 
-- Search and filter six fictional doctors by name or specialty.
-- Choose a date (tomorrow through the next 30 days), then a free 30-minute time slot.
-- Book an appointment with a fictional patient alias.
-- Receive a booking reference and private access key. Use both to track or cancel a booking.
-- Review bookings in the admin dashboard; complete or cancel active appointments.
-- SQLite's partial unique index prevents simultaneous active bookings of the same doctor's slot on the same date.
-- Cancellation makes a slot available again.
+## Role workflows
 
-## Three ways to use it
+| Role | Workflow |
+| --- | --- |
+| Patient | Register with email and a unique password, sign in, select an approved doctor, book an available date/slot, track requests, chat privately with the assigned doctor, cancel active requests. |
+| Doctor | Register with email, name, specialty and unique password; await administrator approval. After approval, see **only your assigned** patient requests, accept/decline/complete requests and respond in the appointment chat. |
+| Administrator | Owner-controlled password (no public admin registration); review all accounts, approve/suspend doctors, see all requests, read conversations, manage statuses, review previous reference-based bookings. |
 
-| Feature | Public hosted version | Local full-stack version | Offline browser demo |
-| --- | --- | --- | --- |
-| Frontend | GitHub Pages | Same HTML/CSS/JS | Same interface |
-| Storage | Cloudflare D1 shared SQLite database | SQLite on your computer | Browser localStorage |
-| API | Hosted Worker REST API | Node.js HTTP REST API | Simulated |
-| Admin | Password-protected hosted session, owner setup required | Password-protected local session | Open demo dashboard |
-| Collision prevention | Atomic unique database index | Atomic unique database index | Same-browser checks |
-| Shared bookings | Yes, fictional data only | Local only by default | No |
+Chat polls for new messages every five seconds while the conversation is open and the page is visible. No external emails are sent; doctors' email addresses are stored privately for account login and administrator review. No real physicians are pre-created. This prevents false representation, and gives the owner control over which demo doctors patients can see.
 
-GitHub Pages hosts only frontend files. The live website now calls a separate HTTPS Worker API with a shared D1 database. The optional browser-only demo is available via `?demo`. The downloaded project continues to run locally without needing the hosted service. Never enter real patient or medical information.
+### Hosted admin setup
 
-## Run the full-stack project locally
+[Owner-only password setup](https://medinest-api.axialbatch1024.chatgpt.site/setup). Sign in as the Site owner and choose a unique password of at least 12 characters. Open the main website, choose Admin, and sign in. Never share or commit this password. Public admin is disabled until you finish this setup.
 
-Requirements: **Node.js 22.13 or later** (Node 24 recommended) and a modern browser. No third-party packages or MySQL installation are required.
+### Local setup (Windows/macOS/Linux)
 
-1. Extract the ZIP.
-2. Open a terminal in the project directory and check:
+Requires Node.js 22.13+ (Node 24 recommended). Extract the complete ZIP and open a terminal in the folder.
 
-   ```powershell
-   node --version
-   ```
+Windows PowerShell:
+```powershell
+Copy-Item .env.example .env
+notepad .env
+npm.cmd start
+```
 
-3. Make your local configuration. Windows PowerShell:
+macOS/Linux:
+```sh
+cp .env.example .env
+# edit .env with a unique test ADMIN_PASSWORD (minimum 12 characters)
+npm start
+```
 
-   ```powershell
-   Copy-Item .env.example .env
-   notepad .env
-   ```
+Set `ADMIN_PASSWORD` privately in `.env` before starting. If unset, administrator sign-in is disabled. Open **http://127.0.0.1:3000/**. SQLite database and tables are created automatically; no MySQL or separate setup. Register patients and doctors with fictional distinct emails; log in as admin to approve doctors. Use different browsers/private windows for each role to test chat. Accounts/sign-ins in public and local databases are independent.
 
-   macOS/Linux:
-   ```sh
-   cp .env.example .env
-   ```
-
-4. In `.env`, set `ADMIN_PASSWORD` to your own unique password of at least 12 characters. It is blank in the template on purpose; admin access stays disabled until you configure it. Do not reuse a real account password, and never upload `.env` to GitHub.
-
-5. Run:
-
-   ```powershell
-   npm.cmd start
-   ```
-
-   On macOS/Linux use `npm start`. Open **http://127.0.0.1:3000/**. The app creates `data/medinest.sqlite` automatically; there is no manual database setup.
-
-Run the browser-only demo locally too by visiting http://127.0.0.1:3000/?demo. This mode uses localStorage, independent from the SQLite database.
+Run `npm test` (Windows: `npm.cmd test`) to run integration tests. They use fresh in-memory databases, not the public database.
 
 ## Project structure
 
 ```
 clinic-scheduler/
-├── docs/                  Static site (GitHub Pages publishing directory)
-│   ├── index.html         Interface: directory, booking, tracking, admin
-│   ├── styles.css         Responsive, accessible styling
-│   ├── app.js             UI and transport selection
-│   ├── core.js            Doctors, dates, validation and slot calculation
-│   ├── demo-store.js      Browser demo persistence and booking logic
-│   └── .nojekyll          Publish files unchanged
-├── hosted-api/            Hosted Worker API, D1 schema and deployment/test notes
-├── db/schema.sql          SQL schema and indexes
-├── server.js              HTTP server, REST routes, SQLite and admin sessions
-├── tests/                 API integration and browser-storage logic tests
-├── package.json
-├── .env.example           Safe environment variable template, not credentials
-├── .gitignore             Keeps passwords and databases out of version control
-└── README.md
+├── docs/                 GitHub Pages frontend
+│   ├── index.html         Accessible role selection, sign-in, registration
+│   ├── portal.css         Responsive teal/blue interface
+│   ├── portal.js          Role dashboards, appointments, polling chat
+│   ├── app.js/core.js/demo-store.js/styles.css  Legacy educational modules
+│   └── .nojekyll
+├── hosted-api/
+│   ├── worker.js          Portable Worker REST routes, auth and authorization
+│   ├── schema.sql         Original bookings and admin schema
+│   ├── portal-schema.sql  User, session, request, message tables/indexes
+│   └── tests/             Hosted API integration and security tests
+├── db/schema.sql          Local SQLite legacy schema
+├── portal-local.js        SQLite-to-D1 adapter; identical portal logic locally
+├── server.js              Node HTTP server + local SQLite entry point
+├── tests/                 Automated local and legacy tests
+├── .env.example           Configuration template only; no real credentials
+├── .gitignore
+└── package.json
 ```
 
-## API
+## API overview
 
-All write requests use JSON. The static server exposes only the frontend allowlist.
+All portal endpoints are under `/api/portal/`. GET reads, POST performs writes, JSON only. Expiring bearer tokens identify the user; the server loads role/approval from the database for every authorized request.
 
-| Method | Route | Purpose |
-| --- | --- | --- |
-| GET | `/api/health` | Confirm backend mode |
-| GET | `/api/doctors` | Doctor catalog |
-| GET | `/api/slots?doctorId=d1&date=YYYY-MM-DD` | Available times |
-| POST | `/api/appointments` | Create a booking (doctorId, date, time, alias) |
-| POST | `/api/appointments/lookup` | Lookup using reference and key |
-| POST | `/api/appointments/cancel` | Cancel using reference and key |
-| POST | `/api/admin/login` | Admin password login |
-| GET | `/api/admin/appointments` | List appointments (admin only) |
-| POST | `/api/admin/status` | Complete/cancel a booking (admin only) |
-| POST | `/api/admin/logout` | End admin session |
+| Route | Purpose |
+|---|---|
+| POST register / login | Register or sign in to a patient/doctor account |
+| POST admin-login | Authenticate existing administrator only |
+| GET me / POST logout | Current account and session revocation |
+| GET doctors / slots | Approved doctors and available time slots (patient) |
+| GET / POST requests | Role-filtered listing and patient appointment creation |
+| POST status | Role-allowed status transition |
+| GET / POST messages | Request-bound authenticated chat |
+| GET accounts / POST approve | Administrator-only review and doctor approval |
+| POST delete-account | Password-confirmed deletion of unused demo account |
+| GET /api/admin/appointments | Administrator-only previous bookings |
+| POST /api/appointments/lookup | Existing legacy booking using private key |
 
-The booking key is randomly generated; only its SHA-256 hash is stored in SQLite. Passwords are configured locally rather than hard-coded. For local administration, sessions use HttpOnly, SameSite cookies, a one-hour expiry, and basic login-attempt limiting. SQL parameters and the unique index protect inputs and handle slot collisions. This is a learning demo, not a production-secure health system. Real deployments require external security/privacy review, HTTPS, durable session storage, identity and authorization, backups, and healthcare compliance assessment.
+## Security implementation and limits
 
-## Testing
+- No public administrator registration; administrator secret is managed privately by the owner.
+- Role and approval are fetched server-side. Patient/doctor IDs come from authenticated sessions, not client claims. Attempts to view or send another patient's messages return a generic not-found response.
+- Passwords are salted PBKDF2-SHA256 (100,000 iterations, the current hosted Worker API cap). Require 12–128 characters and use unique, high-entropy passwords. Tokens have 256 bits of CSPRNG entropy; only SHA-256 token hashes are stored, with expiry and logout revocation.
+- Login attempt rate limits per account, IP and global minute, with additional hourly account limits shared across admin login routes. Limited registration and write requests, bounded JSON and chat length. Generic authentication errors. SQL parameter binding, atomic uniqueness, constrained state transitions, restricted CORS, no secrets in public source, text-only rendering of user content.
+- No real prescription or medical records, no medical advice, no verified-email claim, no payments. Production needs identity/email verification, MFA, credential verification, abuse monitoring, password-reset/recovery, backups and retention policies, independent penetration/privacy review and appropriate healthcare compliance assessment. Free hosting capacity and availability are not guaranteed.
+- Do not expose the local Node server to the Internet without HTTPS and further deployment review.
 
-```powershell
-npm.cmd test
-```
+## Database relationships
 
-On macOS/Linux use `npm test`. The tests exercise the actual HTTP API with an in-memory SQLite database and the browser demo store. They validate dates, simultaneous booking conflicts, slot release, cancellation/lookup keys, admin login/logout, malformed inputs, and denial of access to configuration.
+`portal_users` (doctor/patient accounts) → `portal_sessions` (1:N)
+`portal_users` patient + doctor → `portal_requests` (1:N each)
+`portal_requests` → `portal_messages` (1:N); `portal_users` sender → messages (1:N)
+The partial unique index prevents two active appointments from reserving the same doctor/date/time.
 
-## Publish the frontend
+## Deployment
 
-For a project repository on GitHub, choose **Settings → Pages → Deploy from a branch**, branch `main`, folder `/docs`, then save. The static page URL is normally `https://<username>.github.io/<repository>/`. GitHub Pages will not execute backend code. The frontend selects its separate HTTPS API on GitHub Pages; the same source runs the local Node backend at localhost. See hosted-api/README.md for the hosted implementation.
-
-## Configuration and passwords
-
-The public hosted Admin requires the project owner to privately set a password through the backend setup page. That credential is not committed in this repository. For the local app, only `.env.example` is shipped. Create your own `.env` using the instructions above. The demo has no preset real credentials. Nothing in this repository is a real patient or clinician record.
+GitHub Pages serves the `docs/` folder from main branch. Backend must be separately deployed with D1; Pages does not execute server code. Existing live backend selection is in `docs/portal.js`. See hosted-api/README.md for migration and deployment instructions.

@@ -1,0 +1,180 @@
+const q=id=>document.getElementById(id);
+const API=location.hostname.endsWith('github.io')?'https://medinest-api.axialbatch1024.chatgpt.site':'';
+const ROOT='/api/portal';
+let role='patient',register=false,token='',user=null,requests=[],activeTab='',offset=0,chatId='',chatAfter=0,chatTimer=null,chatBusy=false,epoch=0;
+let selectedDoctor=null,accountOffset=0;
+const el=(tag,text='',cls='')=>{const n=document.createElement(tag);if(text!==null)n.textContent=text;if(cls)n.className=cls;return n};
+const add=(parent,...nodes)=>{parent.append(...nodes);return parent};
+const button=(text,fn,cls='secondary')=>{const n=el('button',text,cls);n.type='button';n.addEventListener('click',fn);return n};
+function message(node,text,error=false){node.hidden=!text;node.textContent=text||'';node.classList.toggle('error',error)}
+function formBusy(form,busy){for(const b of form.querySelectorAll('button[type=submit]'))b.disabled=busy}
+async function api(path,body,authorized=true){
+ const headers={};if(body!==undefined)headers['Content-Type']='application/json';if(authorized&&token)headers.Authorization='Bearer '+token;
+ const res=await fetch(API+path,{method:body===undefined?'GET':'POST',headers,body:body===undefined?undefined:JSON.stringify(body),cache:'no-store'});
+ const data=await res.json().catch(()=>({error:'Backend temporarily unavailable.'}));
+ if(!res.ok){if(res.status===401&&authorized&&token)endSession('Your session expired. Please sign in again.');throw Error(data.error||'Request failed.')}
+ return data;
+}
+const portal=(path,body,auth=true)=>api(ROOT+path,body,auth);
+async function health(){
+ try{const r=await api('/api/health',undefined,false);q('health').textContent=r.portalVersion===2?'Connected database':'Connected';q('health').className='connection good'}catch{q('health').textContent='Connection unavailable';q('health').className='connection bad'}
+}
+function showField(id,show,required=false){const n=q(id);n.hidden=!show;const input=n.querySelector('input,select');input.disabled=!show;input.required=show&&required}
+function authMode(){
+ for(const b of document.querySelectorAll('[data-role]')){const on=b.dataset.role===role;b.classList.toggle('selected',on);b.setAttribute('aria-pressed',String(on))}
+ if(role==='admin')register=false;
+ q('auth-title').textContent=register?'Create your '+role+' account':'Sign in to your workspace';
+ q('auth-sub').textContent=register?'Register with fictional project details.':'Choose your role to continue.';
+ showField('name-field',register,true);showField('email-field',role!=='admin',true);showField('specialty-field',register&&role==='doctor',true);showField('confirm-field',register,true);
+ q('auth-form').elements.password.autocomplete=register?'new-password':'current-password';
+ q('auth-submit').textContent=register?'Create '+role+' account':'Sign in as '+role;
+ q('register-hint').hidden=!register;q('signup-line').hidden=role==='admin';q('toggle-auth').textContent=register?'Back to sign in':'Create an account';
+ q('signup-line').firstChild.textContent=register?'Already registered? ':'New to MediNest? ';
+ q('admin-hint').hidden=role!=='admin';message(q('auth-message'),'');
+ if(!API)q('admin-hint').textContent='Local administrator password is configured in your private .env file.';
+}
+for(const b of document.querySelectorAll('[data-role]'))b.onclick=()=>{role=b.dataset.role;authMode()};
+q('toggle-auth').onclick=()=>{register=!register;authMode()};
+q('auth-form').onsubmit=async ev=>{
+ ev.preventDefault();const form=ev.currentTarget,values=Object.fromEntries(new FormData(form));formBusy(form,true);message(q('auth-message'),'');
+ try{
+  if(register){
+   if(values.password!==values.confirm)throw Error('Passwords do not match.');
+   const data=await portal('/register',{...values,role},false);register=false;authMode();form.elements.password.value='';message(q('auth-message'),data.approval==='pending'?'Doctor account created. Sign in to view approval status.':'Account created. Sign in with your email and password.');
+  }else{
+   const data=role==='admin'?await portal('/admin-login',{password:values.password},false):await portal('/login',{role,email:values.email,password:values.password},false);
+   token=data.token;user=data.user;form.reset();await startDashboard();
+  }
+ }catch(err){message(q('auth-message'),err.message,true)}finally{formBusy(form,false)}
+};
+q('legacy-toggle').onclick=()=>{q('legacy-form').hidden=!q('legacy-form').hidden};
+q('legacy-form').onsubmit=async ev=>{ev.preventDefault();const f=ev.currentTarget;try{const r=await api('/api/appointments/lookup',Object.fromEntries(new FormData(f)),false);let a=r.appointment;message(q('legacy-result'),a.reference+' · '+a.date+' '+a.time+' · '+a.status)}catch(err){message(q('legacy-result'),err.message,true)}};
+function stopChat(){if(chatTimer)clearInterval(chatTimer);chatTimer=null;chatId='';chatAfter=0;chatBusy=false}
+function endSession(info='Signed out.'){epoch++;stopChat();token='';user=null;requests=[];activeTab='';q('dashboard').hidden=true;q('auth').hidden=false;q('signout').hidden=true;q('panel').replaceChildren();message(q('auth-message'),info)}
+q('signout').onclick=async()=>{try{await portal('/logout',{})}catch{}finally{endSession()}};
+function setStats(entries){const s=q('stats');s.replaceChildren();for(const [n,label] of entries)add(s,add(el('div',null,'stat'),el('strong',String(n)),el('span',label)))}
+function updateStats(){setStats([[requests.length,offset?'Requests on page':'Recent requests'],[requests.filter(r=>r.status==='pending').length,'Pending'],[requests.filter(r=>r.status==='accepted').length,'Accepted']])}
+function dashboardError(err){message(q('dash-message'),err.message,true)}
+async function startDashboard(){
+ epoch++;q('auth').hidden=true;q('dashboard').hidden=false;q('signout').hidden=false;q('role-label').textContent=user.role.toUpperCase()+' WORKSPACE';
+ q('welcome').textContent='Welcome, '+user.name;q('welcome-sub').textContent=user.role==='patient'?'Find doctors, request a visit and keep your conversations together.':user.role==='doctor'?'Manage your assigned patients and respond to their requests.':'Review every request, approve clinicians and oversee conversations.';
+ activeTab='';offset=0;accountOffset=0;requests=[];message(q('dash-message'),'');
+ await showWorkspace();
+}
+async function showWorkspace(){
+ if(!user)return;const stamp=epoch;
+ try{
+  const me=await portal('/me');if(stamp!==epoch)return;user=me.user;
+  if(user.role==='doctor'&&user.approval!=='approved'){
+   stopChat();q('tabs').replaceChildren(button('Account',()=>{activeTab='security';renderSecurity(q('panel'))},'tab'));setStats([[0,'Assigned requests'],[0,'Pending visits'],[0,'Conversations']]);
+   const panel=q('panel');panel.replaceChildren(el('h2',user.approval==='rejected'?'Approval not granted':'Your approval is pending'),el('p','An administrator must approve your doctor profile before patients can request a visit. Select Refresh workspace after approval.'));
+   return;
+  }
+  const tabs=user.role==='patient'?[['doctors','Find a doctor'],['requests','My requests'],['security','Account']]:user.role==='doctor'?[['requests','Assigned requests'],['security','Account']]:[['requests','All requests'],['accounts','Accounts & approvals'],['legacy','Earlier bookings']];
+  if(!activeTab||!tabs.some(x=>x[0]===activeTab))activeTab=tabs[0][0];
+  const nav=q('tabs');nav.replaceChildren();for(const [id,label] of tabs){const b=button(label,()=>selectTab(id),'tab'+(id===activeTab?' selected':''));b.setAttribute('aria-pressed',String(id===activeTab));nav.append(b)}
+  await loadRequests(false);if(stamp!==epoch)return;
+  await renderTab();
+ }catch(err){dashboardError(err)}
+}
+async function loadRequests(reset=false){
+ if(reset)offset=0;const data=await portal('/requests?offset='+offset);requests=data.requests;updateStats();
+}
+async function selectTab(tab){
+ stopChat();activeTab=tab;offset=0;accountOffset=0;selectedDoctor=null;message(q('dash-message'),'');
+ for(const b of q('tabs').children){const selected=(tab==='doctors'&&b.textContent==='Find a doctor')||(tab==='requests'&&b.textContent.includes('requests'))||(tab==='accounts'&&b.textContent==='Accounts & approvals')||(tab==='legacy'&&b.textContent==='Earlier bookings')||(tab==='security'&&b.textContent==='Account');b.classList.toggle('selected',selected);b.setAttribute('aria-pressed',String(selected))}
+ try{if(tab==='requests')await loadRequests(true);await renderTab()}catch(err){dashboardError(err)}
+}
+async function renderTab(){
+ if(!user)return;const p=q('panel');
+ if(activeTab==='doctors')await renderDoctors(p);
+ if(activeTab==='requests')renderRequests(p);
+ if(activeTab==='accounts')await renderAccounts(p);
+ if(activeTab==='legacy')await renderLegacy(p);
+ if(activeTab==='security')renderSecurity(p);
+}
+q('refresh').onclick=async()=>{message(q('dash-message'),'');if(chatId){await refreshChat();return}await showWorkspace()};
+const dateString=d=>[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');
+function dateAfter(n){const d=new Date();d.setDate(d.getDate()+n);return dateString(d)}
+function formatDate(date){return new Date(date+'T12:00:00').toLocaleDateString(undefined,{weekday:'short',month:'short',day:'numeric',year:'numeric'})}
+async function renderDoctors(panel){
+ const stamp=epoch;panel.replaceChildren(el('h2','Find a doctor'),el('p','Choose an approved doctor and request a convenient appointment.'));
+ const data=await portal('/doctors');if(stamp!==epoch||activeTab!=='doctors')return;
+ if(!data.doctors.length){panel.append(el('p','No doctors have been approved yet. Registered doctors appear here once the administrator approves them.','empty'));return}
+ const grid=el('div',null,'doctor-grid');for(const d of data.doctors){const initials=d.name.split(/\s+/).slice(0,2).map(x=>x[0]?.toUpperCase()).join('');
+ const card=add(el('article',null,'doctor-card'),el('div',initials,'avatar'),el('h3',d.name),el('p',d.specialty),button('Request appointment',()=>bookingForm(d,panel),'primary'));grid.append(card)}
+ panel.append(grid);
+}
+function bookingForm(d,panel){
+ selectedDoctor=d.id;
+ const previous=panel.querySelector('.book-form');if(previous)previous.remove();
+ const form=el('form',null,'book-form'),head=el('h3','Request with '+d.name),dates=el('input'),times=el('select');
+ dates.type='date';dates.required=true;dates.min=dateAfter(1);dates.max=dateAfter(30);dates.value=dates.min;times.required=true;
+ const label1=add(el('label','Date'),dates),label2=add(el('label','Time (local clinic schedule)'),times),row=add(el('div',null,'form-row'),label1,label2);
+ const submit=el('button','Send appointment request','primary spacer');submit.type='submit';
+ const notice=el('div','','notice');notice.hidden=true;
+ add(form,head,row,submit,notice);panel.append(form);
+ let seq=0;
+ const slots=async()=>{const current=++seq;submit.disabled=true;times.replaceChildren(el('option','Loading…'));try{const r=await portal('/slots?doctorId='+encodeURIComponent(d.id)+'&date='+encodeURIComponent(dates.value));if(current!==seq)return;times.replaceChildren();for(const t of r.slots){const o=el('option',t);o.value=t;times.append(o)}submit.disabled=!r.slots.length;if(!r.slots.length)times.append(el('option','No available slots'))}catch(e){message(notice,e.message,true)}};
+ dates.onchange=slots;slots();
+ form.onsubmit=async ev=>{ev.preventDefault();submit.disabled=true;try{const r=await portal('/requests',{doctorId:d.id,date:dates.value,time:times.value});message(q('dash-message'),'Appointment request submitted. Your doctor can respond in chat.');await selectTab('requests');await openChat(r.request.id)}catch(e){message(notice,e.message,true);await slots()}finally{submit.disabled=false}};
+ form.scrollIntoView({behavior:'smooth',block:'nearest'});
+}
+function renderRequests(panel){
+ stopChat();panel.replaceChildren(el('h2',user.role==='admin'?'All appointment requests':user.role==='doctor'?'Your assigned requests':'Your appointment requests'),el('p','Open a request to read or send messages and see its current status.'));
+ if(!requests.length){panel.append(el('p','No appointment requests here yet.','empty'));return}
+ const list=el('div',null,'request-list');for(const r of requests){const label=user.role==='patient'?r.doctorName:user.role==='doctor'?r.patientName:r.patientName+' · '+r.doctorName;
+ const card=el('article',null,'request-card'),title=add(el('div',null,'card-row'),add(el('div'),el('h3',label),el('p',r.specialty+' · '+formatDate(r.date)+' · '+r.time)),el('span',r.status,'chip '+r.status));
+ const actions=add(el('div',null,'actions'),button(user.role==='admin'?'View conversation':'Open chat',()=>openChat(r.id),'primary'));
+ const state=(s,label,cls)=>actions.append(button(label,()=>changeStatus(r.id,s),cls));
+ if(r.status==='pending'){
+  if(user.role!=='patient'){state('accepted','Accept');state('rejected','Decline','danger')}
+  if(user.role!=='doctor')state('cancelled','Cancel','danger');
+ }else if(r.status==='accepted'){
+  if(user.role!=='patient'){state('completed','Complete');state('rejected','Decline','danger')}
+  if(user.role!=='doctor')state('cancelled','Cancel','danger');
+ }
+ add(card,title,el('p',r.id,'muted'),actions);list.append(card)}
+ panel.append(list);
+ pageControls(panel,offset,requests.length,async n=>{offset=n;await loadRequests();renderRequests(panel)});
+}
+function pageControls(panel,current,length,fn){if(!current&&length<100)return;const row=el('div',null,'pager'),prev=button('Previous',()=>fn(Math.max(0,current-100)).catch(dashboardError)),next=button('Next',()=>fn(current+100).catch(dashboardError));prev.disabled=!current;next.disabled=length<100;add(row,prev,next);panel.append(row)}
+async function changeStatus(id,status){if(!confirm('Set this request to '+status+'?'))return;try{await portal('/status',{id,status});await loadRequests();renderRequests(q('panel'));message(q('dash-message'),'Request updated.')}catch(e){dashboardError(e)}}
+async function openChat(id){
+ stopChat();chatId=id;chatAfter=0;
+ const r=requests.find(x=>x.id===id);if(!r){chatId='';return}
+ const panel=q('panel');panel.replaceChildren();const head=add(el('div',null,'card-row'),button('Back to requests',()=>{stopChat();renderRequests(panel)}),el('span',r.status,'chip '+r.status));
+ add(panel,head,el('h2',user.role==='patient'?r.doctorName:user.role==='doctor'?r.patientName:r.patientName+' · '+r.doctorName,'spacer'),el('p','Private appointment conversation · automatically refreshes'),el('div',null,'chat'));
+ if(user.role!=='admin'&&!['rejected','cancelled'].includes(r.status)){
+  const form=el('form',null,'composer'),input=el('textarea');input.placeholder='Type a fictional message…';input.maxLength=1000;input.required=true;input.setAttribute('aria-label','Message');const send=el('button','Send','primary');send.type='submit';
+  add(form,input,send);panel.append(form);form.onsubmit=async e=>{e.preventDefault();const text=input.value.trim();if(!text)return;send.disabled=true;try{await portal('/messages',{id,text});input.value='';await refreshChat()}catch(err){dashboardError(err)}finally{send.disabled=false}};
+ }else panel.append(el('p',user.role==='admin'?'Administrator view: read only.':'This conversation is closed.','muted spacer'));
+ await refreshChat();if(chatId===id)chatTimer=setInterval(()=>{if(!document.hidden)refreshChat()},5000);
+}
+async function refreshChat(){
+ if(!chatId||chatBusy||!user)return;const id=chatId,container=q('panel').querySelector('.chat');if(!container)return;chatBusy=true;
+ try{let page;do{page=await portal('/messages?id='+encodeURIComponent(id)+'&after='+chatAfter);if(chatId!==id||!container.isConnected)return;for(const m of page.messages){chatAfter=m.id;const mine=m.senderId===user.id,n=el('div',null,'bubble'+(mine?' mine':''));add(n,el('small',m.senderName+' · '+new Date(m.createdAt).toLocaleString()),el('div',m.text));container.append(n)}if(page.messages.length)container.scrollTop=container.scrollHeight}while(page.messages.length===100&&chatId===id);if(!container.children.length)container.append(el('p','No messages yet.','empty'));else if(chatAfter)container.querySelector('.empty')?.remove()}
+ catch(e){if(chatId===id)dashboardError(e)}finally{if(chatId===id)chatBusy=false}
+}
+async function renderAccounts(panel){
+ const data=await portal('/accounts?offset='+accountOffset);if(activeTab!=='accounts')return;
+ panel.replaceChildren(el('h2','Accounts & doctor approvals'),el('p','Review registrations. Approve only fictional, authorized demo doctor accounts. Email ownership and professional credentials are not verified by this application.'));
+ const list=el('div',null,'request-list');
+ for(const a of data.accounts){const card=el('article',null,'account-card');add(card,add(el('div',null,'card-row'),el('strong',a.name+' · '+a.role),el('span',a.approval,'chip '+a.approval)),el('p',a.email+(a.specialty?' · '+a.specialty:'')));
+ if(a.role==='doctor'){const act=el('div',null,'actions');for(const status of ['approved','rejected'])if(a.approval!==status){act.append(button(status==='approved'?'Approve doctor':'Reject / suspend',async()=>{if(!confirm('Change doctor approval to '+status+'?'))return;try{await portal('/approve',{id:a.id,approval:status});await renderAccounts(panel)}catch(e){dashboardError(e)}},status==='approved'?'primary':'danger'))}card.append(act)}
+ list.append(card)}
+ if(!data.accounts.length)list.append(el('p','No accounts registered yet.','empty'));panel.append(list);pageControls(panel,accountOffset,data.accounts.length,async n=>{accountOffset=n;await renderAccounts(panel)});
+}
+function renderSecurity(panel){
+ panel.replaceChildren(el('h2','Account security'),el('p','Your password is never displayed or saved in readable form. Sign out when using a shared device.'));
+ const form=el('form',null,'book-form'),pass=el('input');pass.type='password';pass.required=true;pass.minLength=12;pass.maxLength=128;pass.autocomplete='current-password';
+ const submit=el('button','Delete unused account','danger spacer');submit.type='submit';
+ add(form,el('h3','Remove demo account'),el('p','Accounts without appointment history can be deleted. This action cannot be undone.'),add(el('label','Confirm password'),pass),submit);panel.append(form);
+ form.onsubmit=async e=>{e.preventDefault();if(!confirm('Permanently delete this unused account?'))return;submit.disabled=true;try{await portal('/delete-account',{password:pass.value});endSession('Your unused demo account was deleted.')}catch(err){dashboardError(err)}finally{submit.disabled=false}};
+}
+async function renderLegacy(panel){
+ const data=await api('/api/admin/appointments');if(activeTab!=='legacy')return;panel.replaceChildren(el('h2','Earlier bookings'),el('p','Legacy reference-based bookings from the previous version.'));
+ for(const a of data.appointments){const card=add(el('article',null,'request-card'),el('strong',a.alias+' · '+a.reference),el('p',a.date+' '+a.time+' · '+a.status));panel.append(card)}
+ if(!data.appointments.length)panel.append(el('p','No earlier bookings.','empty'));
+}
+authMode();health();

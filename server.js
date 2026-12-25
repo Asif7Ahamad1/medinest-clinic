@@ -5,6 +5,7 @@ import { readFile, mkdir } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { createPortalLocal } from './portal-local.js';
 import { doctors, availableTimes, validDate, validateBooking } from './docs/core.js';
 
 const publicDirectory=fileURLToPath(new URL('./docs/',import.meta.url));
@@ -14,7 +15,7 @@ const makeKey=()=>randomBytes(16).toString('base64url');
 const reference=()=> 'MN-'+randomBytes(6).toString('hex').toUpperCase();
 const apiHeaders={'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'};
 const publicHeaders={'X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','Content-Security-Policy':"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"};
-const staticFiles={'/':'index.html','/index.html':'index.html','/styles.css':'styles.css','/app.js':'app.js','/core.js':'core.js','/demo-store.js':'demo-store.js'};
+const staticFiles={'/':'index.html','/index.html':'index.html','/styles.css':'styles.css','/app.js':'app.js','/core.js':'core.js','/demo-store.js':'demo-store.js','/portal.js':'portal.js','/portal.css':'portal.css'};
 const mime={'.html':'text/html; charset=utf-8','.css':'text/css; charset=utf-8','.js':'text/javascript; charset=utf-8'};
 const plain=(res,status,data,extra={})=>{res.writeHead(status,{...apiHeaders,...extra});res.end(JSON.stringify(data));};
 class HttpError extends Error{constructor(status,message){super(message);this.status=status}}
@@ -28,6 +29,7 @@ const keyInput=input=>typeof input.reference==='string'&&input.reference.length<
 export function createClinicServer({database=':memory:',adminPassword='',trustedHttps=false}={}){
  const db=new DatabaseSync(database);
  db.exec(readFileSync(new URL('./db/schema.sql',import.meta.url),'utf8'));
+ const handlePortal=createPortalLocal(db,adminPassword);
  const fromRow=r=>r?{reference:r.reference,doctorId:r.doctor_id,date:r.date,time:r.time,alias:r.alias,status:r.status,createdAt:r.created_at}:null;
  const find=db.prepare('SELECT * FROM appointments WHERE reference=?');
  const list=db.prepare('SELECT * FROM appointments ORDER BY date,time,created_at DESC');
@@ -54,7 +56,8 @@ export function createClinicServer({database=':memory:',adminPassword='',trusted
     const bytes=await readFile(path.join(publicDirectory,file));res.writeHead(200,{...publicHeaders,'Content-Type':mime[path.extname(file)],'Content-Length':bytes.length});res.end(m==='HEAD'?undefined:bytes);return;
    }
    if(m==='POST')sameOrigin(req);
-   if(m==='GET'&&p==='/api/health')return plain(res,200,{mode:'server',adminConfigured:!!adminPassword});
+   if(p.startsWith('/api/portal/')||(p==='/api/admin/appointments'&&req.headers.authorization))return await handlePortal(req,res,u,body);
+   if(m==='GET'&&p==='/api/health')return plain(res,200,{mode:'server',database:'connected',portalVersion:2,adminConfigured:!!adminPassword});
    if(m==='GET'&&p==='/api/doctors')return plain(res,200,{doctors});
    if(m==='GET'&&p==='/api/slots'){
     const doctorId=u.searchParams.get('doctorId'),date=u.searchParams.get('date');

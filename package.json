@@ -1,9 +1,9 @@
 {
   "name": "medinest-clinic",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
-  "description": "Educational doctor booking app with a browser demo and local Node/SQLite backend.",
+  "description": "MediNest role-based appointment and messaging portal with D1 and local SQLite.",
   "engines": {
     "node": ">=22.13.0"
   },

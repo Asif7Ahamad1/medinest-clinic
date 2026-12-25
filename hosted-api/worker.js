@@ -63,12 +63,12 @@ async function body(req){
  if(!String(req.headers.get('content-type')||'').startsWith('application/json'))throw new HttpError(415,'JSON required.');
  const txt=await boundedText(req);try{const v=JSON.parse(txt);if(!v||typeof v!=='object'||Array.isArray(v))throw Error();return v}catch{throw new HttpError(400,'Invalid JSON.')}
 }
-async function limit(db,bucket,max){
- const minute=Math.floor(Date.now()/60000);
+async function limit(db,bucket,max,windowMinutes=1){
+ const currentMinute=Math.floor(Date.now()/60000),minute=Math.floor(currentMinute/windowMinutes)*windowMinutes;
  const r=await db.prepare('INSERT INTO api_rate(bucket,minute,count) VALUES(?,?,1) ON CONFLICT(bucket,minute) DO UPDATE SET count=count+1 RETURNING count').bind(bucket,minute).first();
  if(Number(r?.count)>max)throw new HttpError(429,'Too many requests; try again in a minute.');
  // Opportunistically prune old counter rows; the current request remains bounded.
- if(Number(r?.count)===1)await db.prepare('DELETE FROM api_rate WHERE minute<?').bind(minute-60).run();
+ if(Number(r?.count)===1)await db.prepare('DELETE FROM api_rate WHERE minute<?').bind(currentMinute-1440).run();
 }
 async function verifyBooking(db,data){
  if(typeof data.reference!=='string'||typeof data.key!=='string'||data.reference.length>40||data.key.length>100)throw new HttpError(400,'Reference and access key are required.');
@@ -103,6 +103,171 @@ async function setup(req,env){
  return setupPage(200,'<p>Administrator password saved privately. Existing sessions have been signed out.</p><a class="button" href="https://asif7ahamad1.github.io/medinest-clinic/#admin">Open MediNest admin</a>');
 }
 
+// Role-based portal. Authorization checks are made against database identities, never UI roles.
+const userPublic=u=>({id:u.id,role:u.role,name:u.name,approval:u.approval,specialty:u.specialty});
+const specialties=['General Medicine','Cardiology','Dermatology','Orthopedics','Pediatrics','Neurology','Other'];
+const emailOf=v=>typeof v==='string'?v.trim().toLowerCase():'';
+const validEmail=v=>v.length<=254&&/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v);
+const validPassword=v=>typeof v==='string'&&v.length>=12&&v.length<=128;
+const cleanText=(v,min,max)=>typeof v==='string'&&v.trim().length>=min&&v.trim().length<=max&&!/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(v)?v.trim():null;
+const portalSlots=Array.from({length:16},(_,i)=>String(9+Math.floor(i/2)).padStart(2,'0')+':'+(i%2?'30':'00'));
+async function portalVerifier(password,salt){
+ const key=await crypto.subtle.importKey('raw',enc.encode(password),'PBKDF2',false,['deriveBits']);
+ return hex(await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt:enc.encode(salt),iterations:100000},key,256));
+}
+async function portalThrottle(req,db,kind,account,max){
+ const ip=req.headers.get('CF-Connecting-IP')||'unknown';
+ await limit(db,'portal:'+kind+':global',kind==='register'?30:100);
+ await limit(db,'portal:'+kind+':ip:'+await sha(ip),kind==='register'?15:30);
+ if(account){const key='portal:'+kind+':account:'+await sha(account);await limit(db,key,max);await limit(db,key+':hour',kind==='register'?10:kind==='admin-login'?20:30,60);}
+}
+async function portalIdentity(req,db){
+ const token=tokenOf(req);if(!/^[a-f0-9]{64}$/.test(token))throw new HttpError(401,'Please sign in.');
+ const digest=await sha(token),now=Date.now();
+ const a=await db.prepare('SELECT expires FROM admin_sessions WHERE token_hash=? AND expires>?').bind(digest,now).first();
+ if(a)return {id:'admin',role:'admin',name:'Administrator',approval:'approved',digest};
+ const u=await db.prepare('SELECT u.* FROM portal_sessions s JOIN portal_users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires>?').bind(digest,now).first();
+ if(!u)throw new HttpError(401,'Session expired. Please sign in again.');
+ return {...userPublic(u),email:u.email,digest};
+}
+function portalRole(u,role){if(u.role!==role)throw new HttpError(403,'You do not have permission for this action.')}
+function portalActive(u){if(u.role==='doctor'&&u.approval!=='approved')throw new HttpError(403,'Your doctor account is awaiting administrator approval.')}
+const requestSelect="SELECT r.*, p.name AS patient_name, d.name AS doctor_name, d.specialty AS specialty FROM portal_requests r JOIN portal_users p ON p.id=r.patient_id JOIN portal_users d ON d.id=r.doctor_id";
+async function requestFor(db,u,id){
+ if(typeof id!=='string'||!/^MN-[A-F0-9]{24}$/.test(id))throw new HttpError(404,'Request not found.');
+ portalActive(u);
+ const row=await db.prepare(requestSelect+' WHERE r.id=?').bind(id).first();
+ if(!row||(u.role!=='admin'&&row.patient_id!==u.id&&row.doctor_id!==u.id))throw new HttpError(404,'Request not found.');
+ return row;
+}
+const requestRecord=r=>({id:r.id,patientId:r.patient_id,doctorId:r.doctor_id,patientName:r.patient_name,doctorName:r.doctor_name,specialty:r.specialty,date:r.date,time:r.time,status:r.status,createdAt:r.created_at});
+async function portal(req,env,u){
+ const db=env.DB,m=req.method,p=u.pathname.slice('/api/portal'.length);
+ const reply=(status,data)=>json(req,status,data);
+ if(m==='POST'&&p==='/register'){
+  const data=await body(req),role=data.role,email=emailOf(data.email),name=cleanText(data.name,2,60),pw=data.password;
+  const specialty=role==='doctor'?data.specialty:'';
+  if(!['patient','doctor'].includes(role)||!validEmail(email)||!name||!validPassword(pw)||(role==='doctor'&&!specialties.includes(specialty)))throw new HttpError(400,'Enter a valid name, email, role, specialty and a 12–128 character password.');
+  await portalThrottle(req,db,'register',email,3);
+  const id=random(16),salt=random(16),digest=await portalVerifier(pw,salt),approval=role==='doctor'?'pending':'approved';
+  const result=await db.prepare('INSERT OR IGNORE INTO portal_users(id,role,name,email,salt,verifier,specialty,approval,created_at) VALUES(?,?,?,?,?,?,?,?,?)').bind(id,role,name,email,salt,digest,specialty,approval,new Date().toISOString()).run();
+  if(!changes(result))throw new HttpError(409,'Unable to register with these details. Try signing in or use another email.');
+  return reply(201,{registered:true,approval});
+ }
+ if(m==='POST'&&p==='/login'){
+  const data=await body(req),email=emailOf(data.email),role=data.role,pw=data.password;
+  if(!['patient','doctor'].includes(role)||!validEmail(email)||!validPassword(pw))throw new HttpError(401,'Incorrect email, role or password.');
+  await portalThrottle(req,db,'login',email,6);
+  const account=await db.prepare('SELECT * FROM portal_users WHERE email=?').bind(email).first();
+  const digest=await portalVerifier(pw,account?.salt||'00000000000000000000000000000000');
+  if(!account||account.role!==role||!equals(digest,account.verifier))throw new HttpError(401,'Incorrect email, role or password.');
+  const token=random(32);
+  await db.batch([db.prepare('DELETE FROM portal_sessions WHERE expires<?').bind(Date.now()),db.prepare('INSERT INTO portal_sessions(token_hash,user_id,expires) VALUES(?,?,?)').bind(await sha(token),account.id,Date.now()+8*3600000)]);
+  return reply(200,{token,user:userPublic(account)});
+ }
+ if(m==='POST'&&p==='/admin-login'){
+  await portalThrottle(req,db,'admin-login','administrator',6);
+  // Existing administrator secret and sessions are shared with owner-only setup.
+  const cfg=await db.prepare('SELECT salt,verifier FROM admin_config WHERE id=1').first();
+  const {password}=await body(req);
+  if(!cfg)throw new HttpError(503,'Administrator password is not configured.');
+  if(!validPassword(password)||!equals(await verifier(password,cfg.salt),cfg.verifier))throw new HttpError(401,'Incorrect administrator password.');
+  const token=random(32);
+  await db.batch([db.prepare('DELETE FROM admin_sessions WHERE expires<?').bind(Date.now()),db.prepare('INSERT INTO admin_sessions(token_hash,expires) VALUES(?,?)').bind(await sha(token),Date.now()+3600000)]);
+  return reply(200,{token,user:{id:'admin',role:'admin',name:'Administrator',approval:'approved'}});
+ }
+ const who=await portalIdentity(req,db);
+ if(m==='GET'&&p==='/me')return reply(200,{user:userPublic(who)});
+ if(m==='POST'&&p==='/logout'){
+  await db.prepare(who.role==='admin'?'DELETE FROM admin_sessions WHERE token_hash=?':'DELETE FROM portal_sessions WHERE token_hash=?').bind(who.digest).run();
+  return reply(200,{authenticated:false});
+ }
+ if(m==='POST'&&p==='/delete-account'){
+  if(who.role==='admin')throw new HttpError(403,'Administrator cannot use this route.');
+  const data=await body(req);
+  if(!validPassword(data.password))throw new HttpError(400,'Confirm your password.');
+  await limit(db,'portal-delete:'+who.id,3);
+  const acct=await db.prepare('SELECT salt,verifier FROM portal_users WHERE id=?').bind(who.id).first();
+  if(!acct||!equals(await portalVerifier(data.password,acct.salt),acct.verifier))throw new HttpError(401,'Incorrect password.');
+  const related=await db.prepare('SELECT id FROM portal_requests WHERE patient_id=? OR doctor_id=? LIMIT 1').bind(who.id,who.id).first();
+  if(related)throw new HttpError(409,'This account has appointment history. Contact the administrator.');
+  await db.batch([db.prepare('DELETE FROM portal_sessions WHERE user_id=?').bind(who.id),db.prepare('DELETE FROM portal_users WHERE id=?').bind(who.id)]);
+  return reply(200,{deleted:true});
+ }
+ if(m==='GET'&&p==='/accounts'){
+  portalRole(who,'admin');
+  const offset=Math.max(0,Math.min(10000,Number(u.searchParams.get('offset'))||0));
+  const rows=(await db.prepare('SELECT id,role,name,email,specialty,approval,created_at FROM portal_users ORDER BY created_at DESC,id LIMIT 100 OFFSET ?').bind(Math.floor(offset)).all()).results||[];
+  return reply(200,{accounts:rows});
+ }
+ if(m==='POST'&&p==='/approve'){
+  portalRole(who,'admin');await limit(db,'portal-admin-write',60);
+  const {id,approval}=await body(req);
+  if(typeof id!=='string'||!['approved','rejected'].includes(approval))throw new HttpError(400,'Invalid approval.');
+  const a=await db.prepare("UPDATE portal_users SET approval=? WHERE id=? AND role='doctor'").bind(approval,id).run();
+  if(!changes(a))throw new HttpError(404,'Doctor not found.');
+  return reply(200,{approval});
+ }
+ portalActive(who);
+ if(m==='GET'&&p==='/doctors'){
+  portalRole(who,'patient');
+  const rows=(await db.prepare("SELECT id,name,specialty FROM portal_users WHERE role='doctor' AND approval='approved' ORDER BY name LIMIT 100").all()).results||[];
+  return reply(200,{doctors:rows});
+ }
+ if(m==='GET'&&p==='/slots'){
+  portalRole(who,'patient');
+  const doctorId=u.searchParams.get('doctorId'),date=u.searchParams.get('date');
+  const d=await db.prepare("SELECT id FROM portal_users WHERE id=? AND role='doctor' AND approval='approved'").bind(doctorId||'').first();
+  if(!d||!validDate(date))throw new HttpError(400,'Choose an approved doctor and valid date.');
+  const rows=(await db.prepare("SELECT time FROM portal_requests WHERE doctor_id=? AND date=? AND status IN ('pending','accepted','completed')").bind(doctorId,date).all()).results||[];
+  const reserved=new Set(rows.map(r=>r.time));return reply(200,{slots:portalSlots.filter(t=>!reserved.has(t))});
+ }
+ if(m==='GET'&&p==='/requests'){
+  const offset=Math.max(0,Math.min(10000,Number(u.searchParams.get('offset'))||0));
+  const condition=who.role==='admin'?'':who.role==='doctor'?' WHERE r.doctor_id=?':' WHERE r.patient_id=?';
+  const args=who.role==='admin'?[Math.floor(offset)]:[who.id,Math.floor(offset)];
+  const rows=(await db.prepare(requestSelect+condition+' ORDER BY r.created_at DESC,r.id LIMIT 100 OFFSET ?').bind(...args).all()).results||[];
+  return reply(200,{requests:rows.map(requestRecord)});
+ }
+ if(m==='POST'&&p==='/requests'){
+  portalRole(who,'patient');await limit(db,'portal-request:'+who.id,10);
+  const {doctorId,date,time}=await body(req);
+  if(typeof doctorId!=='string'||!validDate(date)||!portalSlots.includes(time))throw new HttpError(400,'Select a valid doctor, date and time.');
+  const id='MN-'+random(12).toUpperCase(),createdAt=new Date().toISOString();
+  const r=await db.prepare("INSERT OR IGNORE INTO portal_requests(id,patient_id,doctor_id,date,time,status,created_at) SELECT ?,?,id,?,?,'pending',? FROM portal_users WHERE id=? AND role='doctor' AND approval='approved'").bind(id,who.id,date,time,createdAt,doctorId).run();
+  if(!changes(r))throw new HttpError(409,'The doctor or slot is unavailable.');
+  return reply(201,{request:requestRecord(await requestFor(db,who,id))});
+ }
+ if(m==='POST'&&p==='/status'){
+  await limit(db,'portal-status:'+who.id,30);
+  const {id,status}=await body(req),r=await requestFor(db,who,id);
+  const allowed={patient:['cancelled'],doctor:['accepted','rejected','completed'],admin:['accepted','rejected','completed','cancelled']};
+  if(!allowed[who.role]?.includes(status))throw new HttpError(403,'You may not set this status.');
+  const transitions={pending:['accepted','rejected','cancelled'],accepted:['completed','cancelled','rejected']};
+  if(!transitions[r.status]?.includes(status))throw new HttpError(409,'This request status cannot be changed.');
+  const result=await db.prepare('UPDATE portal_requests SET status=? WHERE id=? AND status=?').bind(status,id,r.status).run();
+  if(!changes(result))throw new HttpError(409,'The request changed. Refresh and try again.');
+  return reply(200,{request:requestRecord(await requestFor(db,who,id))});
+ }
+ if(m==='GET'&&p==='/messages'){
+  const id=u.searchParams.get('id');await requestFor(db,who,id);
+  const after=Math.max(0,Math.min(Number.MAX_SAFE_INTEGER,Math.floor(Number(u.searchParams.get('after'))||0)));
+  const rows=(await db.prepare('SELECT m.id,m.sender_id AS senderId,m.text,m.created_at AS createdAt,u.name AS senderName,u.role AS senderRole FROM portal_messages m JOIN portal_users u ON u.id=m.sender_id WHERE m.request_id=? AND m.id>? ORDER BY m.id LIMIT 100').bind(id,after).all()).results||[];
+  return reply(200,{messages:rows});
+ }
+ if(m==='POST'&&p==='/messages'){
+  if(who.role==='admin')throw new HttpError(403,'Administrator has read-only conversation access.');
+  await limit(db,'portal-message:'+who.id,30);
+  const {id,text}=await body(req),r=await requestFor(db,who,id),message=cleanText(text,1,1000);
+  if(!message)throw new HttpError(400,'Enter a message between 1 and 1000 characters.');
+  if(['rejected','cancelled'].includes(r.status))throw new HttpError(409,'This conversation is closed.');
+  const result=await db.prepare('INSERT INTO portal_messages(request_id,sender_id,text,created_at) SELECT id,?,?,? FROM portal_requests WHERE id=? AND status NOT IN (\'rejected\',\'cancelled\')').bind(who.id,message,new Date().toISOString(),id).run();
+  if(!changes(result))throw new HttpError(409,'Conversation closed.');
+  return reply(201,{sent:true});
+ }
+ throw new HttpError(404,'Not found.');
+}
+
 export default {
  async fetch(req,env){
   const u=new URL(req.url),p=u.pathname,m=req.method,db=env.DB;
@@ -113,7 +278,8 @@ export default {
    sameOrigin(req);
    if(m==='OPTIONS')return new Response(null,{status:204,headers:headers(req)});
    if(!db)throw new HttpError(503,'Database not configured.');
-   if(m==='GET'&&p==='/api/health'){const cfg=await db.prepare('SELECT id FROM admin_config WHERE id=1').first();return json(req,200,{mode:'hosted',database:'connected',adminConfigured:!!cfg})}
+   if(p.startsWith('/api/portal/'))return await portal(req,env,u);
+   if(m==='GET'&&p==='/api/health'){const cfg=await db.prepare('SELECT id FROM admin_config WHERE id=1').first();return json(req,200,{mode:'hosted',database:'connected',portalVersion:2,adminConfigured:!!cfg})}
    if(m==='GET'&&p==='/api/doctors')return json(req,200,{doctors});
    if(m==='GET'&&p==='/api/slots'){
     const id=u.searchParams.get('doctorId'),date=u.searchParams.get('date');if(!doctors.some(d=>d.id===id)||!validDate(date))throw new HttpError(400,'Choose a valid doctor and date.');
@@ -121,6 +287,7 @@ export default {
     return json(req,200,{slots:availableTimes(id,date,rows.map(record))});
    }
    if(m==='POST'&&p==='/api/appointments'){
+    if(env.LEGACY_BOOKING_ENABLED!=='true')throw new HttpError(403,'Sign in to the MediNest portal to request appointments.');
     await limit(db,'booking',35);
     const checked=validateBooking(await body(req));if(!checked.ok)throw new HttpError(400,checked.error);
     const a=checked.value,reference='MN-'+random(6).toUpperCase(),key=random(16).toUpperCase(),createdAt=new Date().toISOString();
@@ -136,7 +303,7 @@ export default {
     return json(req,200,{appointment:record(await db.prepare('SELECT * FROM appointments WHERE reference=?').bind(a.reference).first())});
    }
    if(m==='POST'&&p==='/api/admin/login'){
-    await limit(db,'login',12);const cfg=await db.prepare('SELECT salt,verifier FROM admin_config WHERE id=1').first();
+    await portalThrottle(req,db,'admin-login','administrator',6);const cfg=await db.prepare('SELECT salt,verifier FROM admin_config WHERE id=1').first();
     if(!cfg)throw new HttpError(503,'Hosted admin password has not been configured. Ask the project owner to set it privately.');
     const {password}=await body(req);
     if(typeof password!=='string'||password.length>128||!equals(await verifier(password,cfg.salt),cfg.verifier))throw new HttpError(401,'Incorrect administrator password.');
