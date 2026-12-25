@@ -12,7 +12,7 @@ async function api(path,body,authorized=true){
  const headers={};if(body!==undefined)headers['Content-Type']='application/json';if(authorized&&token)headers.Authorization='Bearer '+token;
  const res=await fetch(API+path,{method:body===undefined?'GET':'POST',headers,body:body===undefined?undefined:JSON.stringify(body),cache:'no-store'});
  const data=await res.json().catch(()=>({error:'Backend temporarily unavailable.'}));
- if(!res.ok){if(res.status===401&&authorized&&token)endSession('Your session expired. Please sign in again.');throw Error(data.error||'Request failed.')}
+ if(!res.ok){if(res.status===401&&authorized&&token&&/session expired|please sign in|sign in as administrator/i.test(data.error||''))endSession('Your session expired. Please sign in again.');throw Error(data.error||'Request failed.')}
  return data;
 }
 const portal=(path,body,auth=true)=>api(ROOT+path,body,auth);
@@ -25,7 +25,7 @@ function authMode(){
  if(role==='admin')register=false;
  q('auth-title').textContent=register?'Create your '+role+' account':'Sign in to your workspace';
  q('auth-sub').textContent=register?'Enter your account details.':'Choose your role to continue.';
- showField('name-field',register,true);showField('email-field',role!=='admin',true);showField('specialty-field',register&&role==='doctor',true);showField('confirm-field',register,true);
+ showField('name-field',register,true);showField('email-field',role!=='admin',true);showField('specialty-field',register&&role==='doctor',true);showField('confirm-field',register,true);showField('otp-field',!register);
  q('auth-form').elements.password.autocomplete=register?'new-password':'current-password';
  q('auth-submit').textContent=register?'Create '+role+' account':'Sign in as '+role;
  q('register-hint').hidden=!register;q('signup-line').hidden=role==='admin';q('toggle-auth').textContent=register?'Back to sign in':'Create an account';
@@ -42,7 +42,7 @@ q('auth-form').onsubmit=async ev=>{
    if(values.password!==values.confirm)throw Error('Passwords do not match.');
    const data=await portal('/register',{...values,role},false);register=false;authMode();form.elements.password.value='';message(q('auth-message'),data.approval==='pending'?'Doctor account created. Sign in to view approval status.':'Account created. Sign in with your email and password.');
   }else{
-   const data=role==='admin'?await portal('/admin-login',{password:values.password},false):await portal('/login',{role,email:values.email,password:values.password},false);
+   const data=role==='admin'?await portal('/admin-login',{password:values.password,otp:values.otp||''},false):await portal('/login',{role,email:values.email,password:values.password,otp:values.otp||''},false);
    token=data.token;user=data.user;form.reset();await startDashboard();
   }
  }catch(err){message(q('auth-message'),err.message,true)}finally{formBusy(form,false)}
@@ -72,7 +72,7 @@ async function showWorkspace(){
    const panel=q('panel');panel.replaceChildren(el('h2',user.approval==='rejected'?'Approval not granted':'Your approval is pending'),el('p','An administrator must approve your doctor profile before patients can request a visit. Select Refresh workspace after approval.'));
    return;
   }
-  const tabs=user.role==='patient'?[['doctors','Find a doctor'],['requests','My requests'],['security','Account']]:user.role==='doctor'?[['requests','Assigned requests'],['security','Account']]:[['requests','All requests'],['accounts','Accounts & approvals'],['legacy','Earlier bookings']];
+  const tabs=user.role==='patient'?[['doctors','Find a doctor'],['requests','My requests'],['security','Account']]:user.role==='doctor'?[['requests','Assigned requests'],['security','Account']]:[['requests','All requests'],['accounts','Accounts & approvals'],['security','Security'],['legacy','Earlier bookings']];
   if(!activeTab||!tabs.some(x=>x[0]===activeTab))activeTab=tabs[0][0];
   const nav=q('tabs');nav.replaceChildren();for(const [id,label] of tabs){const b=button(label,()=>selectTab(id),'tab'+(id===activeTab?' selected':''));b.setAttribute('aria-pressed',String(id===activeTab));nav.append(b)}
   await loadRequests(false);if(stamp!==epoch)return;
@@ -84,7 +84,7 @@ async function loadRequests(reset=false){
 }
 async function selectTab(tab){
  stopChat();activeTab=tab;offset=0;accountOffset=0;selectedDoctor=null;message(q('dash-message'),'');
- for(const b of q('tabs').children){const selected=(tab==='doctors'&&b.textContent==='Find a doctor')||(tab==='requests'&&b.textContent.includes('requests'))||(tab==='accounts'&&b.textContent==='Accounts & approvals')||(tab==='legacy'&&b.textContent==='Earlier bookings')||(tab==='security'&&b.textContent==='Account');b.classList.toggle('selected',selected);b.setAttribute('aria-pressed',String(selected))}
+ for(const b of q('tabs').children){const selected=(tab==='doctors'&&b.textContent==='Find a doctor')||(tab==='requests'&&b.textContent.includes('requests'))||(tab==='accounts'&&b.textContent==='Accounts & approvals')||(tab==='legacy'&&b.textContent==='Earlier bookings')||(tab==='security'&&['Account','Security'].includes(b.textContent));b.classList.toggle('selected',selected);b.setAttribute('aria-pressed',String(selected))}
  try{if(tab==='requests')await loadRequests(true);await renderTab()}catch(err){dashboardError(err)}
 }
 async function renderTab(){
@@ -225,12 +225,59 @@ async function renderAccounts(panel){
  list.append(card)}
  if(!data.accounts.length)list.append(el('p','No accounts registered yet.','empty'));panel.append(list);pageControls(panel,accountOffset,data.accounts.length,async n=>{accountOffset=n;await renderAccounts(panel)});
 }
+function passwordInput(){const input=el('input');input.type='password';input.required=true;input.minLength=12;input.maxLength=128;input.autocomplete='current-password';return input}
+function otpInput(required=true){const input=el('input');input.type='text';input.required=required;input.maxLength=32;input.autocomplete='one-time-code';input.placeholder='6-digit code or recovery code';return input}
+async function mfaSection(panel){
+ const stamp=epoch,section=el('section',null,'book-form security-card');panel.append(section);section.append(el('h3','Two-factor authentication'),el('p','Checking security settings…'));
+ const render=async()=>{
+  const state=await portal('/security');if(!section.isConnected||epoch!==stamp)return;
+  section.replaceChildren(el('h3','Two-factor authentication'),el('span',state.mfaEnabled?'Enabled':'Not enabled','chip '+(state.mfaEnabled?'approved':'pending')),el('p','Protect your account with a free time-based authenticator app such as Google Authenticator or Microsoft Authenticator.'));
+  if(!state.mfaAvailable){section.append(el('p','Authenticator encryption key is not configured on this server.','muted'));return}
+  const status=el('div','','notice');status.hidden=true;
+  if(state.mfaEnabled){
+   section.append(el('p',state.recoveryCodesRemaining+' unused recovery codes remaining. Each works once. Keep them somewhere private.'));
+   const form=el('form'),password=passwordInput(),otp=otpInput(),submit=el('button','Disable two-factor authentication','danger spacer');submit.type='submit';
+   add(form,add(el('label','Current password'),password),add(el('label','Authenticator or recovery code'),otp),submit,status);section.append(form);
+   form.onsubmit=async e=>{e.preventDefault();if(!confirm('Disable two-factor authentication?'))return;submit.disabled=true;try{await portal('/mfa/disable',{password:password.value,otp:otp.value});await render()}catch(err){message(status,err.message,true)}finally{submit.disabled=false}};
+   return;
+  }
+  const form=el('form'),password=passwordInput(),start=el('button','Enable two-factor authentication','primary spacer');start.type='submit';
+  add(form,add(el('label','Confirm your current password'),password),start,status);section.append(form);
+  form.onsubmit=async e=>{e.preventDefault();start.disabled=true;try{
+   const setup=await portal('/mfa/setup',{password:password.value});if(!section.isConnected)return;
+   section.replaceChildren(el('h3','Connect your authenticator'),el('p','In your authenticator app, add an account manually. Name it MediNest, choose Time based, and enter the setup key below. Do not share this key.'));
+   const key=el('code',setup.secret,'mfa-key');section.append(key);
+   const confirmForm=el('form'),otp=otpInput(),submit=el('button','Verify & enable','primary spacer'),msg=el('div','','notice');msg.hidden=true;submit.type='submit';otp.placeholder='6-digit code';
+   add(confirmForm,add(el('label','Current authenticator code'),otp),submit,msg);section.append(confirmForm);
+   confirmForm.onsubmit=async event=>{event.preventDefault();submit.disabled=true;try{
+    const r=await portal('/mfa/confirm',{otp:otp.value});if(!section.isConnected)return;
+    section.replaceChildren(el('h3','Two-factor authentication enabled'),el('p','Save these one-time recovery codes somewhere private. They are displayed only once. Wait for a fresh authenticator code before signing in again.'));
+    const codes=el('pre',r.recoveryCodes.join('\n'),'mfa-recovery');section.append(codes,button('Back to security settings',()=>render().catch(dashboardError),'primary'));
+   }catch(err){message(msg,err.message,true);submit.disabled=false}};
+  }catch(err){message(status,err.message,true);start.disabled=false}};
+ };
+ try{await render()}catch(e){if(section.isConnected)section.replaceChildren(el('h3','Two-factor authentication'),el('p',e.message))}
+}
+async function auditSection(panel){
+ const section=el('section',null,'book-form security-card');panel.append(section);section.append(el('h3','Security audit'),el('p','Loading security events…'));
+ try{
+  const [{events},traffic]=await Promise.all([portal('/audit'),portal('/security-traffic')]);if(!section.isConnected)return;
+  section.replaceChildren(el('h3','Security audit'),el('p','Recent sign-in attempts, two-factor changes and doctor approvals. Passwords, photos and chat contents are never logged.'));
+  const grid=el('div',null,'stats');for(const [n,label] of [[traffic.registrations,'Registration attempts · last hour'],[traffic.logins+traffic.adminLogins,'Login attempts · last hour'],[traffic.rateLimitEvents,'Rate limit alerts · last hour']])grid.append(add(el('div',null,'stat'),el('strong',String(n)),el('span',label)));section.append(grid);
+  section.append(el('p',Math.min(traffic.registrationsToday,traffic.registrationDailyLimit)+' / '+traffic.registrationDailyLimit+' registration attempts today (UTC). Limit: '+traffic.registrationNetworkDailyLimit+' per network daily.','muted'));
+  section.append(el('p',traffic.registrationNetworks+' networks attempted registration; the busiest network made '+traffic.registrationPeakPerNetworkMinute+' registration attempts in one minute. A burst can indicate abuse, but is not proof.','muted'));
+  const denied=events.filter(e=>e.outcome==='denied').length;
+  section.append(el('div',denied?denied+' denied security events among the recent records. Review unusually repeated attempts.':'No denied events among recent records.','notice'+(denied?' error':'')));
+  if(!events.length){section.append(el('p','No security events recorded yet.','empty'));return}
+  const list=el('div',null,'request-list');for(const e of events){list.append(add(el('article',null,'account-card'),add(el('div',null,'card-row'),el('strong',e.event.replaceAll('_',' ')),el('span',e.outcome,'chip '+(e.outcome==='denied'?'rejected':'approved'))),el('p',new Date(Number(e.createdAt)).toLocaleString()+' · '+e.actorId,'muted')))}section.append(list);
+ }catch(e){if(section.isConnected)section.replaceChildren(el('h3','Security audit'),el('p',e.message))}
+}
 function renderSecurity(panel){
  panel.replaceChildren(el('h2','Account security'),el('p','Your password is never displayed or saved in readable form. Sign out when using a shared device.'));
- profileSection(panel);const form=el('form',null,'book-form'),pass=el('input');pass.type='password';pass.required=true;pass.minLength=12;pass.maxLength=128;pass.autocomplete='current-password';
+ mfaSection(panel);if(user.role==='admin'){auditSection(panel);return}profileSection(panel);panel.append(el('p','Email ownership verification is not configured. Accounts are not verified by email.','muted'));const form=el('form',null,'book-form'),pass=passwordInput(),otp=otpInput(false);
  const submit=el('button','Delete unused account','danger spacer');submit.type='submit';
- add(form,el('h3','Remove unused account'),el('p','Accounts without appointment history can be deleted. This action cannot be undone.'),add(el('label','Confirm password'),pass),submit);panel.append(form);
- form.onsubmit=async e=>{e.preventDefault();if(!confirm('Permanently delete this unused account?'))return;submit.disabled=true;try{await portal('/delete-account',{password:pass.value});endSession('Your unused account was deleted.')}catch(err){dashboardError(err)}finally{submit.disabled=false}};
+ add(form,el('h3','Remove unused account'),el('p','Accounts without appointment history can be deleted. This action cannot be undone.'),add(el('label','Confirm password'),pass),add(el('label','Two-factor code (if enabled)'),otp),submit);panel.append(form);
+ form.onsubmit=async e=>{e.preventDefault();if(!confirm('Permanently delete this unused account?'))return;submit.disabled=true;try{await portal('/delete-account',{password:pass.value,otp:otp.value});endSession('Your unused account was deleted.')}catch(err){dashboardError(err)}finally{submit.disabled=false}};
 }
 async function renderLegacy(panel){
  const data=await api('/api/admin/appointments');if(activeTab!=='legacy')return;panel.replaceChildren(el('h2','Earlier bookings'),el('p','Legacy reference-based bookings from the previous version.'));

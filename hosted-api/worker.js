@@ -46,7 +46,8 @@ async function verifier(password,salt){
 const record=r=>r?{reference:r.reference,doctorId:r.doctor_id,date:r.date,time:r.time,alias:r.alias,status:r.status,createdAt:r.created_at}:null;
 class HttpError extends Error{constructor(status,message){super(message);this.status=status}}
 function headers(request){
- const h={'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Vary':'Origin'};
+ const h={'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Vary':'Origin','Referrer-Policy':'no-referrer','X-Frame-Options':'DENY','Permissions-Policy':'camera=(), microphone=(), geolocation=()','Content-Security-Policy':"default-src 'none'; frame-ancestors 'none'"};
+ if(new URL(request.url).protocol==='https:')h['Strict-Transport-Security']='max-age=31536000';
  if(request.headers.get('Origin')===FRONTEND){h['Access-Control-Allow-Origin']=FRONTEND;h['Access-Control-Allow-Methods']='GET, POST, OPTIONS';h['Access-Control-Allow-Headers']='Content-Type, Authorization';h['Access-Control-Max-Age']='600'}
  return h;
 }
@@ -66,7 +67,7 @@ async function body(req,max=8192){
 async function limit(db,bucket,max,windowMinutes=1){
  const currentMinute=Math.floor(Date.now()/60000),minute=Math.floor(currentMinute/windowMinutes)*windowMinutes;
  const r=await db.prepare('INSERT INTO api_rate(bucket,minute,count) VALUES(?,?,1) ON CONFLICT(bucket,minute) DO UPDATE SET count=count+1 RETURNING count').bind(bucket,minute).first();
- if(Number(r?.count)>max)throw new HttpError(429,'Too many requests; try again in a minute.');
+ if(Number(r?.count)>max){const attack=bucket.match(/^portal:(register|login|admin-login):/);if(attack&&Number(r.count)===max+1)await securityEvent(db,'unknown',attack[1].replace('-','_')+'_rate_limit','denied');throw new HttpError(429,windowMinutes===1440?'Daily registration limit reached. Try again after 00:00 UTC.':'Too many requests; try again later.');}
  // Opportunistically prune old counter rows; the current request remains bounded.
  if(Number(r?.count)===1)await db.prepare('DELETE FROM api_rate WHERE minute<?').bind(currentMinute-1440).run();
 }
@@ -130,20 +131,34 @@ function checkedPhoto(value,kind){
  let bytes;try{bytes=atob(value)}catch{throw new HttpError(400,'Invalid photo.')}
  const byte=i=>bytes.charCodeAt(i),n=bytes.length;
  if(n>max||n<12||byte(0)!==255||byte(1)!==216||byte(n-2)!==255||byte(n-1)!==217)throw new HttpError(400,'Only compressed JPEG photos are accepted.');
- let found=false;
+ let found=false,scan=false,clean=bytes.slice(0,2);
  for(let i=2;i+4<n;){
-  if(byte(i++)!==255)break;while(i<n&&byte(i)===255)i++;
-  const marker=byte(i++);if(marker===218||marker===217)break;
+  const begin=i;if(byte(i++)!==255)break;while(i<n&&byte(i)===255)i++;
+  const marker=byte(i++);if(marker===217)break;
   if(i+1>=n)break;const size=(byte(i)<<8)|byte(i+1);if(size<2||i+size>n)break;
+  if(marker===218){
+   if(!found)throw new HttpError(400,'Invalid JPEG image.');
+   // Only a baseline single scan, escaped bytes or restart markers, ending in EOI.
+   for(let j=i+size;j<n-2;j++)if(byte(j)===255){
+    while(j+1<n&&byte(j+1)===255)j++;
+    const mark=byte(++j);
+    if(mark!==0&&!(mark>=208&&mark<=215))throw new HttpError(400,'Unsupported JPEG scan or trailing data.');
+   }
+   clean+=bytes.slice(begin);scan=true;break;
+  }
   if([192,193,194].includes(marker)&&size>=8){
+   if(marker!==192)throw new HttpError(400,'Use a standard compressed JPEG.');
    const h=(byte(i+3)<<8)|byte(i+4),w=(byte(i+5)<<8)|byte(i+6);
    if(!w||!h||w>edge||h>edge)throw new HttpError(400,'Photo dimensions are too large.');
    found=true;
   }
+  // Remove EXIF, ICC, arbitrary application markers and comments. Keep clean JFIF only.
+  if(marker===224){if(size===16&&bytes.slice(i+2,i+7)==='JFIF\0')clean+=bytes.slice(begin,i+size)}
+  else if(!(marker>=225&&marker<=239)&&marker!==254)clean+=bytes.slice(begin,i+size);
   i+=size;
  }
- if(!found)throw new HttpError(400,'Invalid JPEG image.');
- return value;
+ if(!found||!scan)throw new HttpError(400,'Invalid JPEG image.');
+ return btoa(clean);
 }
 const portalSlots=Array.from({length:16},(_,i)=>String(9+Math.floor(i/2)).padStart(2,'0')+':'+(i%2?'30':'00'));
 async function portalVerifier(password,salt){
@@ -151,10 +166,13 @@ async function portalVerifier(password,salt){
  return hex(await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt:enc.encode(salt),iterations:100000},key,256));
 }
 async function portalThrottle(req,db,kind,account,max){
- const ip=req.headers.get('CF-Connecting-IP')||'unknown';
- await limit(db,'portal:'+kind+':global',kind==='register'?30:100);
- await limit(db,'portal:'+kind+':ip:'+await sha(ip),kind==='register'?15:30);
+ const ip=req.headers.get('CF-Connecting-IP')||'unknown',hashedIp=await sha(ip);
+ // Per-network/account checks first so one blocked source cannot consume the shared quota.
+ await limit(db,'portal:'+kind+':ip:'+hashedIp,kind==='register'?15:30);
  if(account){const key='portal:'+kind+':account:'+await sha(account);await limit(db,key,max);await limit(db,key+':hour',kind==='register'?10:kind==='admin-login'?20:30,60);}
+ if(kind==='register')await limit(db,'portal:register:ip:'+hashedIp+':day',10,1440);
+ await limit(db,'portal:'+kind+':global',kind==='register'?30:100);
+ if(kind==='register')await limit(db,'portal:register:global:day',100,1440);
 }
 async function portalIdentity(req,db){
  const token=tokenOf(req);if(!/^[a-f0-9]{64}$/.test(token))throw new HttpError(401,'Please sign in.');
@@ -175,6 +193,65 @@ async function requestFor(db,u,id){
  return row;
 }
 const requestRecord=r=>({id:r.id,patientId:r.patient_id,doctorId:r.doctor_id,patientName:r.patient_name,doctorName:r.doctor_name,specialty:r.specialty,date:r.date,time:r.time,status:r.status,createdAt:r.created_at});
+// MFA secrets are encrypted with a dedicated Worker secret, never committed.
+const B32='ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+const mfaKeyAvailable=env=>typeof env.MFA_ENCRYPTION_KEY==='string'&&/^[a-f0-9]{64}$/i.test(env.MFA_ENCRYPTION_KEY);
+const fromHex=s=>Uint8Array.from(s.match(/../g).map(v=>parseInt(v,16)));
+function base32(bytes){let bits=0,n=0,out='';for(const b of bytes){n=(n<<8)|b;bits+=8;while(bits>=5){bits-=5;out+=B32[(n>>>bits)&31]}}if(bits)out+=B32[(n<<(5-bits))&31];return out}
+function decode32(s){let bits=0,n=0,out=[];for(const c of s){const x=B32.indexOf(c);if(x<0)throw new HttpError(500,'Invalid authenticator configuration.');n=(n<<5)|x;bits+=5;if(bits>=8){bits-=8;out.push((n>>>bits)&255)}}return Uint8Array.from(out)}
+async function mfaKey(env){if(!mfaKeyAvailable(env))throw new HttpError(503,'Authenticator service is not configured. Contact your administrator.');return crypto.subtle.importKey('raw',fromHex(env.MFA_ENCRYPTION_KEY),'AES-GCM',false,['encrypt','decrypt'])}
+async function protectSecret(env,subject,secret){
+ const iv=crypto.getRandomValues(new Uint8Array(12)),key=await mfaKey(env);
+ const cipher=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:enc.encode(subject)},key,enc.encode(secret));return hex(iv)+'.'+hex(cipher);
+}
+async function revealSecret(env,subject,value){
+ const [iv,cipher]=value.split('.');try{return new TextDecoder().decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:fromHex(iv),additionalData:enc.encode(subject)},await mfaKey(env),fromHex(cipher)))}catch(e){if(e instanceof HttpError)throw e;throw new HttpError(503,'Authenticator configuration unavailable. Contact your administrator.')}
+}
+async function totp(secret,step){
+ const counter=new Uint8Array(8);new DataView(counter.buffer).setBigUint64(0,BigInt(step));
+ const key=await crypto.subtle.importKey('raw',decode32(secret),{name:'HMAC',hash:'SHA-1'},false,['sign']);
+ const sig=new Uint8Array(await crypto.subtle.sign('HMAC',key,counter)),offset=sig.at(-1)&15;
+ return String((new DataView(sig.buffer).getUint32(offset)&0x7fffffff)%1000000).padStart(6,'0');
+}
+async function matchingStep(secret,code){
+ if(typeof code!=='string'||!/^\d{6}$/.test(code))return null;
+ const current=Math.floor(Date.now()/30000);
+ for(const step of [current,current-1,current+1])if(equals(await totp(secret,step),code))return step;
+ return null;
+}
+async function securityEvent(db,actor,event,outcome){
+ // No email, password, token, raw IP, message, image, secret or patient data.
+ const now=Date.now();
+ await db.batch([db.prepare('INSERT INTO portal_security_events(actor_id,event,outcome,created_at) VALUES(?,?,?,?)').bind(actor||'unknown',event,outcome,now),
+ db.prepare('DELETE FROM portal_security_events WHERE created_at<? OR id<=(SELECT COALESCE(MAX(id),0)-1000 FROM portal_security_events)').bind(now-30*86400000)]);
+}
+async function verifyMfa(db,env,subject,code){
+ const row=await db.prepare('SELECT * FROM portal_mfa WHERE subject=? AND enabled=1').bind(subject).first();
+ if(!row)return;
+ if(typeof code!=='string'||!code.trim())throw new HttpError(428,'Two-factor code required. Enter your authenticator or recovery code.');
+ const value=code.trim();
+ if(/^\d{6}$/.test(value)){
+  const secret=await revealSecret(env,subject,row.encrypted_secret),step=await matchingStep(secret,value);
+  if(step!==null&&step>row.last_step){
+   const r=await db.prepare('UPDATE portal_mfa SET last_step=? WHERE subject=? AND enabled=1 AND last_step<?').bind(step,subject,step).run();if(changes(r))return;
+  }
+ }else if(/^[A-Fa-f0-9-]{24,32}$/.test(value)){
+  const normalized=value.replace(/-/g,'').toUpperCase(),digest=await sha(normalized);
+  const hashes=JSON.parse(row.recovery_hashes),index=hashes.findIndex(h=>equals(h,digest));
+  if(index!==-1){hashes.splice(index,1);const r=await db.prepare('UPDATE portal_mfa SET recovery_hashes=? WHERE subject=? AND enabled=1 AND recovery_hashes=?').bind(JSON.stringify(hashes),subject,row.recovery_hashes).run();if(changes(r)){await securityEvent(db,subject,'recovery_code_used','success');return}}
+ }
+ await securityEvent(db,subject,'mfa_challenge','denied');
+ throw new HttpError(401,'Incorrect or already used two-factor code. Try a fresh code.');
+}
+async function confirmAccountPassword(db,who,password){
+ const cfg=who.role==='admin'?await db.prepare('SELECT salt,verifier FROM admin_config WHERE id=1').first():await db.prepare('SELECT salt,verifier FROM portal_users WHERE id=?').bind(who.id).first();
+ if(!cfg||!validPassword(password)||!equals(await verifier(password,cfg.salt),cfg.verifier)){await securityEvent(db,who.id,'password_confirmation','denied');throw new HttpError(401,'Incorrect password.')}
+}
+async function revokeOtherSessions(db,who){
+ if(who.role==='admin')await db.prepare('DELETE FROM admin_sessions WHERE token_hash<>?').bind(who.digest).run();
+ else await db.prepare('DELETE FROM portal_sessions WHERE user_id=? AND token_hash<>?').bind(who.id,who.digest).run();
+}
+
 async function portal(req,env,u){
  const db=env.DB,m=req.method,p=u.pathname.slice('/api/portal'.length);
  const reply=(status,data)=>json(req,status,data);
@@ -186,7 +263,7 @@ async function portal(req,env,u){
   const id=random(16),salt=random(16),digest=await portalVerifier(pw,salt),approval=role==='doctor'?'pending':'approved';
   const result=await db.prepare('INSERT OR IGNORE INTO portal_users(id,role,name,email,salt,verifier,specialty,approval,created_at) VALUES(?,?,?,?,?,?,?,?,?)').bind(id,role,name,email,salt,digest,specialty,approval,new Date().toISOString()).run();
   if(!changes(result))throw new HttpError(409,'Unable to register with these details. Try signing in or use another email.');
-  return reply(201,{registered:true,approval});
+  await securityEvent(db,id,'registration','success');return reply(201,{registered:true,approval});
  }
  if(m==='POST'&&p==='/login'){
   const data=await body(req),email=emailOf(data.email),role=data.role,pw=data.password;
@@ -194,24 +271,76 @@ async function portal(req,env,u){
   await portalThrottle(req,db,'login',email,6);
   const account=await db.prepare('SELECT * FROM portal_users WHERE email=?').bind(email).first();
   const digest=await portalVerifier(pw,account?.salt||'00000000000000000000000000000000');
-  if(!account||account.role!==role||!equals(digest,account.verifier))throw new HttpError(401,'Incorrect email, role or password.');
+  if(!account||account.role!==role||!equals(digest,account.verifier)){await securityEvent(db,account?.id,'login','denied');throw new HttpError(401,'Incorrect email, role or password.')}
+  await verifyMfa(db,env,account.id,data.otp);
   const token=random(32);
   await db.batch([db.prepare('DELETE FROM portal_sessions WHERE expires<?').bind(Date.now()),db.prepare('INSERT INTO portal_sessions(token_hash,user_id,expires) VALUES(?,?,?)').bind(await sha(token),account.id,Date.now()+8*3600000)]);
+  await securityEvent(db,account.id,'login','success');
   return reply(200,{token,user:userPublic(account)});
  }
  if(m==='POST'&&p==='/admin-login'){
   await portalThrottle(req,db,'admin-login','administrator',6);
   // Existing administrator secret and sessions are shared with owner-only setup.
   const cfg=await db.prepare('SELECT salt,verifier FROM admin_config WHERE id=1').first();
-  const {password}=await body(req);
+  const {password,otp}=await body(req);
   if(!cfg)throw new HttpError(503,'Administrator password is not configured.');
-  if(!validPassword(password)||!equals(await verifier(password,cfg.salt),cfg.verifier))throw new HttpError(401,'Incorrect administrator password.');
+  if(!validPassword(password)||!equals(await verifier(password,cfg.salt),cfg.verifier)){await securityEvent(db,'admin','admin_login','denied');throw new HttpError(401,'Incorrect administrator password.')}
+  await verifyMfa(db,env,'admin',otp);
   const token=random(32);
   await db.batch([db.prepare('DELETE FROM admin_sessions WHERE expires<?').bind(Date.now()),db.prepare('INSERT INTO admin_sessions(token_hash,expires) VALUES(?,?)').bind(await sha(token),Date.now()+3600000)]);
+  await securityEvent(db,'admin','admin_login','success');
   return reply(200,{token,user:{id:'admin',role:'admin',name:'Administrator',approval:'approved'}});
  }
  const who=await portalIdentity(req,db);
  if(m==='GET'&&p==='/me')return reply(200,{user:userPublic(who)});
+ if(m==='GET'&&p==='/security'){
+  const row=await db.prepare('SELECT enabled,recovery_hashes FROM portal_mfa WHERE subject=?').bind(who.id).first();
+  return reply(200,{mfaAvailable:mfaKeyAvailable(env),mfaEnabled:!!row?.enabled,recoveryCodesRemaining:row?.enabled?JSON.parse(row.recovery_hashes).length:0,emailVerified:false,emailVerificationAvailable:false});
+ }
+ if(m==='POST'&&p==='/mfa/setup'){
+  await limit(db,'mfa-setup:'+who.id,4,60);const {password}=await body(req);await confirmAccountPassword(db,who,password);
+  const old=await db.prepare('SELECT enabled FROM portal_mfa WHERE subject=?').bind(who.id).first();
+  if(old?.enabled)throw new HttpError(409,'Two-factor authentication is already enabled.');
+  const secret=base32(crypto.getRandomValues(new Uint8Array(20))),encrypted=await protectSecret(env,who.id,secret);
+  const result=await db.prepare("INSERT INTO portal_mfa(subject,encrypted_secret,enabled,pending_expires,last_step,recovery_hashes) VALUES(?,?,0,?,-1,'[]') ON CONFLICT(subject) DO UPDATE SET encrypted_secret=excluded.encrypted_secret,pending_expires=excluded.pending_expires,last_step=-1 WHERE portal_mfa.enabled=0").bind(who.id,encrypted,Date.now()+600000).run();
+  if(!changes(result))throw new HttpError(409,'Authenticator already enabled.');
+  return reply(200,{secret,issuer:'MediNest',account:who.role==='admin'?'Administrator':who.name});
+ }
+ if(m==='POST'&&p==='/mfa/confirm'){
+  await limit(db,'mfa-confirm:'+who.id,10);const {otp}=await body(req);
+  if(typeof otp!=='string'||!/^\d{6}$/.test(otp))throw new HttpError(400,'Enter the six-digit authenticator code.');
+  const row=await db.prepare('SELECT * FROM portal_mfa WHERE subject=? AND enabled=0 AND pending_expires>?').bind(who.id,Date.now()).first();
+  if(!row)throw new HttpError(409,'Setup expired. Start again.');
+  const step=await matchingStep(await revealSecret(env,who.id,row.encrypted_secret),otp);
+  if(step===null){await securityEvent(db,who.id,'mfa_enrollment','denied');throw new HttpError(400,'Incorrect authenticator code. Try again.')}
+  const rawCodes=Array.from({length:8},()=>random(12).toUpperCase()),hashes=await Promise.all(rawCodes.map(sha));
+  const result=await db.prepare('UPDATE portal_mfa SET enabled=1,last_step=?,pending_expires=0,recovery_hashes=? WHERE subject=? AND enabled=0 AND encrypted_secret=? AND pending_expires>?').bind(step,JSON.stringify(hashes),who.id,row.encrypted_secret,Date.now()).run();
+  if(!changes(result))throw new HttpError(409,'Setup expired or changed.');
+  await revokeOtherSessions(db,who);await securityEvent(db,who.id,'mfa_enabled','success');
+  return reply(200,{enabled:true,recoveryCodes:rawCodes.map(c=>c.match(/.{4}/g).join('-'))});
+ }
+ if(m==='POST'&&p==='/mfa/disable'){
+  await limit(db,'mfa-disable:'+who.id,5,60);const {password,otp}=await body(req);await confirmAccountPassword(db,who,password);
+  const row=await db.prepare('SELECT enabled FROM portal_mfa WHERE subject=?').bind(who.id).first();
+  if(!row?.enabled)throw new HttpError(409,'Two-factor authentication is not enabled.');
+  await verifyMfa(db,env,who.id,otp);
+  await db.prepare('DELETE FROM portal_mfa WHERE subject=?').bind(who.id).run();await revokeOtherSessions(db,who);await securityEvent(db,who.id,'mfa_disabled','success');
+  return reply(200,{enabled:false});
+ }
+ if(m==='GET'&&p==='/security-traffic'){
+  portalRole(who,'admin');const minute=Math.floor(Date.now()/60000)-59;
+  const rows=(await db.prepare("SELECT bucket,COALESCE(SUM(count),0) AS hits,COALESCE(MAX(count),0) AS peak FROM api_rate WHERE minute>=? AND bucket IN ('portal:register:global','portal:login:global','portal:admin-login:global') GROUP BY bucket").bind(minute).all()).results||[];
+  const network=(await db.prepare("SELECT COUNT(DISTINCT bucket) AS networks,COALESCE(MAX(count),0) AS peak FROM api_rate WHERE minute>=? AND bucket LIKE 'portal:register:ip:%' AND bucket NOT LIKE '%:day'").bind(minute).first());
+  const today=await db.prepare("SELECT count FROM api_rate WHERE bucket='portal:register:global:day' AND minute=?").bind(Math.floor(Date.now()/86400000)*1440).first();
+  const rateEvents=await db.prepare("SELECT count(*) AS total FROM portal_security_events WHERE created_at>? AND event LIKE '%_rate_limit'").bind(Date.now()-3600000).first();
+  return reply(200,{windowMinutes:60,registrationsToday:today?.count||0,registrationDailyLimit:100,registrationNetworkDailyLimit:10,registrations:rows.find(r=>r.bucket==='portal:register:global')?.hits||0,logins:rows.find(r=>r.bucket==='portal:login:global')?.hits||0,adminLogins:rows.find(r=>r.bucket==='portal:admin-login:global')?.hits||0,registrationNetworks:network?.networks||0,registrationPeakPerNetworkMinute:network?.peak||0,rateLimitEvents:rateEvents?.total||0});
+ }
+ if(m==='GET'&&p==='/audit'){
+  portalRole(who,'admin');
+  const rows=(await db.prepare('SELECT id,actor_id AS actorId,event,outcome,created_at AS createdAt FROM portal_security_events WHERE created_at>? ORDER BY id DESC LIMIT 100').bind(Date.now()-30*86400000).all()).results||[];
+  return reply(200,{events:rows});
+ }
+
  if(m==='POST'&&p==='/logout'){
   await db.prepare(who.role==='admin'?'DELETE FROM admin_sessions WHERE token_hash=?':'DELETE FROM portal_sessions WHERE token_hash=?').bind(who.digest).run();
   return reply(200,{authenticated:false});
@@ -242,9 +371,10 @@ async function portal(req,env,u){
   await limit(db,'portal-delete:'+who.id,3);
   const acct=await db.prepare('SELECT salt,verifier FROM portal_users WHERE id=?').bind(who.id).first();
   if(!acct||!equals(await portalVerifier(data.password,acct.salt),acct.verifier))throw new HttpError(401,'Incorrect password.');
+  await verifyMfa(db,env,who.id,data.otp);
   const related=await db.prepare('SELECT id FROM portal_requests WHERE patient_id=? OR doctor_id=? LIMIT 1').bind(who.id,who.id).first();
   if(related)throw new HttpError(409,'This account has appointment history. Contact the administrator.');
-  await db.batch([db.prepare('DELETE FROM portal_avatars WHERE user_id=?').bind(who.id),db.prepare('DELETE FROM portal_sessions WHERE user_id=?').bind(who.id),db.prepare('DELETE FROM portal_users WHERE id=?').bind(who.id)]);
+  await db.batch([db.prepare('DELETE FROM portal_mfa WHERE subject=?').bind(who.id),db.prepare('DELETE FROM portal_avatars WHERE user_id=?').bind(who.id),db.prepare('DELETE FROM portal_sessions WHERE user_id=?').bind(who.id),db.prepare('DELETE FROM portal_users WHERE id=?').bind(who.id)]);
   return reply(200,{deleted:true});
  }
  if(m==='GET'&&p==='/accounts'){
@@ -259,7 +389,7 @@ async function portal(req,env,u){
   if(typeof id!=='string'||!['approved','rejected'].includes(approval))throw new HttpError(400,'Invalid approval.');
   const a=await db.prepare("UPDATE portal_users SET approval=? WHERE id=? AND role='doctor'").bind(approval,id).run();
   if(!changes(a))throw new HttpError(404,'Doctor not found.');
-  return reply(200,{approval});
+  await securityEvent(db,who.id,'doctor_approval_'+approval,'success');return reply(200,{approval});
  }
  portalActive(who);
  if(m==='GET'&&p==='/doctors'){
@@ -335,7 +465,7 @@ export default {
    if(m==='OPTIONS')return new Response(null,{status:204,headers:headers(req)});
    if(!db)throw new HttpError(503,'Database not configured.');
    if(p.startsWith('/api/portal/'))return await portal(req,env,u);
-   if(m==='GET'&&p==='/api/health'){const cfg=await db.prepare('SELECT id FROM admin_config WHERE id=1').first();return json(req,200,{mode:'hosted',database:'connected',portalVersion:3,adminConfigured:!!cfg})}
+   if(m==='GET'&&p==='/api/health'){const cfg=await db.prepare('SELECT id FROM admin_config WHERE id=1').first();return json(req,200,{mode:'hosted',database:'connected',portalVersion:4,mfaAvailable:mfaKeyAvailable(env),adminConfigured:!!cfg})}
    if(m==='GET'&&p==='/api/doctors')return json(req,200,{doctors});
    if(m==='GET'&&p==='/api/slots'){
     const id=u.searchParams.get('doctorId'),date=u.searchParams.get('date');if(!doctors.some(d=>d.id===id)||!validDate(date))throw new HttpError(400,'Choose a valid doctor and date.');
@@ -361,11 +491,12 @@ export default {
    if(m==='POST'&&p==='/api/admin/login'){
     await portalThrottle(req,db,'admin-login','administrator',6);const cfg=await db.prepare('SELECT salt,verifier FROM admin_config WHERE id=1').first();
     if(!cfg)throw new HttpError(503,'Hosted admin password has not been configured. Ask the project owner to set it privately.');
-    const {password}=await body(req);
-    if(typeof password!=='string'||password.length>128||!equals(await verifier(password,cfg.salt),cfg.verifier))throw new HttpError(401,'Incorrect administrator password.');
+    const {password,otp}=await body(req);
+    if(!validPassword(password)||!equals(await verifier(password,cfg.salt),cfg.verifier)){await securityEvent(db,'admin','admin_login','denied');throw new HttpError(401,'Incorrect administrator password.')}
+    await verifyMfa(db,env,'admin',otp);
     const token=random(32),digest=await sha(token),expires=Date.now()+3600000;
     await db.batch([db.prepare('DELETE FROM admin_sessions WHERE expires<?').bind(Date.now()),db.prepare('INSERT INTO admin_sessions(token_hash,expires) VALUES(?,?)').bind(digest,expires)]);
-    return json(req,200,{authenticated:true,token});
+    await securityEvent(db,'admin','admin_login','success');return json(req,200,{authenticated:true,token});
    }
    if(m==='GET'&&p==='/api/admin/appointments'){await admin(req,db);const result=await db.prepare('SELECT * FROM appointments ORDER BY date,time,created_at DESC LIMIT 1000').all();return json(req,200,{appointments:(result.results||[]).map(record)})}
    if(m==='POST'&&p==='/api/admin/status'){

@@ -13,10 +13,11 @@ This project supports Cloudflare Workers Free and D1 without any ChatGPT subscri
    npx wrangler d1 execute medinest-db --remote --file portal-schema.sql
    npx wrangler d1 execute medinest-db --remote --file setup-nonce-schema.sql
    npx wrangler d1 execute medinest-db --remote --file photo-schema.sql
+   npx wrangler d1 execute medinest-db --remote --file security-schema.sql
    ```
-For an existing v2.1 database, apply only photo-schema.sql once, then deploy.
+For an existing v2.1 database, apply photo-schema.sql once and then security-schema.sql. For v2.2, apply only security-schema.sql. The latter is idempotent.
 
-5. `npx wrangler deploy`. The result includes the new workers.dev URL. Set the frontend API origin in docs/portal.js and publish the docs directory to GitHub Pages.
+5. Configure MFA_ENCRYPTION_KEY as a private, randomly generated 32-byte hexadecimal Worker secret (64 hex characters). Never publish it or rotate it while MFA configurations exist. On Linux/macOS: `openssl rand -hex 32 | npx wrangler secret put MFA_ENCRYPTION_KEY`. For local use place a separately generated key in the private .env file. Then run `npx wrangler deploy`. The result includes the new workers.dev URL. Set the frontend API origin in docs/portal.js and publish the docs directory to GitHub Pages.
 6. Check /api/health before directing live traffic to the Worker. Database schema files contain no live data.
 
 ## Reset the standalone administrator password (only if needed)

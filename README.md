@@ -61,6 +61,7 @@ clinic-scheduler/
 │   ├── portal-schema.sql  User, session, request, message tables/indexes
 │   ├── setup-nonce-schema.sql  Single-use owner setup form tokens
 │   ├── photo-schema.sql   Additive profile/chat image migration
+│   ├── security-schema.sql  MFA and bounded security audit
 │   └── tests/             Hosted API integration and security tests
 ├── db/schema.sql          Local SQLite legacy schema
 ├── portal-local.js        SQLite-to-D1 adapter; identical portal logic locally
@@ -91,6 +92,16 @@ All portal endpoints are under `/api/portal/`. GET reads, POST performs writes, 
 | POST /api/appointments/lookup | Existing legacy booking using private key |
 
 ## Security implementation and limits
+
+### Version 2.3 security upgrade
+
+- Optional authenticator-based two-factor authentication for every role, including the administrator. Start in Account (or Admin > Security). The server encrypts TOTP secrets with a dedicated AES-GCM Worker secret, rejects replayed codes, and stores only hashes of one-use recovery codes. Enable MFA especially for admin. No default OTP or recovery code exists.
+- Admin Security shows recent authentication and doctor-approval events, 60-minute signup/login attempts, daily registration counters, and rate-limit alerts. Events use only pseudonymous account IDs, outcome and time, never credentials, email, chat or photo content. The audit table is capped at 1,000 entries and 30 days.
+- Registration submissions: 10 per IP/network per UTC day, 100 website-wide per UTC day; minute and hourly limits still apply. Limits prevent excessive work but cannot guarantee availability during a distributed denial-of-service attack.
+- Browser Content Security Policy, restricted CORS, secure API headers, parameterized database queries, server-enforced role ownership, JPEG metadata stripping and constrained photo sizes.
+- D1 Free includes 7-day point-in-time recovery (Time Travel). See SECURITY.md for backup and restore guidance. This project has not undergone a professional security audit.
+- Email ownership verification is not currently configured because general-purpose email delivery needs a separate provider. Doctor credentials must be verified separately by an administrator before any actual medical deployment.
+
 
 - No public administrator registration; administrator secret is managed privately by the owner.
 - Role and approval are fetched server-side. Patient/doctor IDs come from authenticated sessions, not client claims. Attempts to view or send another patient's messages return a generic not-found response.

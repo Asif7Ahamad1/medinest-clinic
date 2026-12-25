@@ -14,7 +14,7 @@ const safeEqual=(a,b)=>typeof a==='string'&&typeof b==='string'&&timingSafeEqual
 const makeKey=()=>randomBytes(16).toString('base64url');
 const reference=()=> 'MN-'+randomBytes(6).toString('hex').toUpperCase();
 const apiHeaders={'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'};
-const publicHeaders={'X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','Content-Security-Policy':"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"};
+const publicHeaders={'X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','Content-Security-Policy':"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"};
 const staticFiles={'/':'index.html','/index.html':'index.html','/styles.css':'styles.css','/app.js':'app.js','/core.js':'core.js','/demo-store.js':'demo-store.js','/portal.js':'portal.js','/portal.css':'portal.css'};
 const mime={'.html':'text/html; charset=utf-8','.css':'text/css; charset=utf-8','.js':'text/javascript; charset=utf-8'};
 const plain=(res,status,data,extra={})=>{res.writeHead(status,{...apiHeaders,...extra});res.end(JSON.stringify(data));};
@@ -56,8 +56,8 @@ export function createClinicServer({database=':memory:',adminPassword='',trusted
     const bytes=await readFile(path.join(publicDirectory,file));res.writeHead(200,{...publicHeaders,'Content-Type':mime[path.extname(file)],'Content-Length':bytes.length});res.end(m==='HEAD'?undefined:bytes);return;
    }
    if(m==='POST')sameOrigin(req);
-   if(p.startsWith('/api/portal/')||(p==='/api/admin/appointments'&&req.headers.authorization))return await handlePortal(req,res,u,body);
-   if(m==='GET'&&p==='/api/health')return plain(res,200,{mode:'server',database:'connected',portalVersion:3,adminConfigured:!!adminPassword});
+   if(p.startsWith('/api/portal/')||(p.startsWith('/api/admin/')&&(req.headers.authorization||db.prepare("SELECT enabled FROM portal_mfa WHERE subject='admin'").get()?.enabled)))return await handlePortal(req,res,u,body);
+   if(m==='GET'&&p==='/api/health')return plain(res,200,{mode:'server',database:'connected',portalVersion:4,adminConfigured:!!adminPassword});
    if(m==='GET'&&p==='/api/doctors')return plain(res,200,{doctors});
    if(m==='GET'&&p==='/api/slots'){
     const doctorId=u.searchParams.get('doctorId'),date=u.searchParams.get('date');

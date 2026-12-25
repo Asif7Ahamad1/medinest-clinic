@@ -1,4 +1,4 @@
-import {test,before,after} from 'node:test';
+import {test,before,after,beforeEach} from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
@@ -8,7 +8,8 @@ const base='https://backend.example';
 const origin='https://asif7ahamad1.github.io';
 const owner='owner@example.invalid';
 function mockD1(db){const prepare=sql=>{const st=db.prepare(sql);return make([]);function make(args){return{bind:(...a)=>make(a),first:async()=>st.get(...args)||null,all:async()=>({results:st.all(...args)}),run:async()=>({meta:{changes:Number(st.run(...args).changes)}})}}};return{prepare,batch:async stmts=>Promise.all(stmts.map(s=>s.run()))}}
-before(()=>{raw=new DatabaseSync(':memory:');raw.exec(readFileSync(new URL('../schema.sql',import.meta.url),'utf8'));raw.exec(readFileSync(new URL('../portal-schema.sql',import.meta.url),'utf8'));raw.exec(readFileSync(new URL('../setup-nonce-schema.sql',import.meta.url),'utf8'));raw.exec(readFileSync(new URL('../photo-schema.sql',import.meta.url),'utf8'));env={DB:mockD1(raw),ADMIN_OWNER_EMAIL:owner,LEGACY_BOOKING_ENABLED:"true"}});
+before(()=>{raw=new DatabaseSync(':memory:');raw.exec(readFileSync(new URL('../schema.sql',import.meta.url),'utf8'));raw.exec(readFileSync(new URL('../portal-schema.sql',import.meta.url),'utf8'));raw.exec(readFileSync(new URL('../setup-nonce-schema.sql',import.meta.url),'utf8'));raw.exec(readFileSync(new URL('../photo-schema.sql',import.meta.url),'utf8'));raw.exec(readFileSync(new URL('../security-schema.sql',import.meta.url),'utf8'));env={DB:mockD1(raw),MFA_ENCRYPTION_KEY:"01".repeat(32),ADMIN_OWNER_EMAIL:owner,LEGACY_BOOKING_ENABLED:"true"}});
+beforeEach(()=>raw.exec('DELETE FROM api_rate'));
 after(()=>raw.close());
 const date=(()=>{let d=new Date();d.setDate(d.getDate()+1);return d.toISOString().slice(0,10)})();
 const booking={doctorId:'d1',date,time:'09:00',alias:'Fictional Tester'};
@@ -125,6 +126,12 @@ test('compact photos are role-scoped, validated, and chat supports simultaneous 
  const adm=(await api(prefix+'/admin-login',{password:'fictional-test-secret-2026'})).data.token;
  assert.ok(adm);
  assert.equal((await api(prefix+'/profile-photo',{photo:'PHN2Zz4='},patient.token)).status,400);
+ // User-uploaded JPEG metadata must be removed at the backend, even if a client bypasses canvas.
+ const original=Buffer.from(photo,'base64'),tag=Buffer.from('Exif\0\0private-metadata'),header=Buffer.from([255,225,0,tag.length+2]);
+ const withExif=Buffer.concat([original.subarray(0,2),header,tag,original.subarray(2)]).toString('base64');
+ const sanitized=await api(prefix+'/profile-photo',{photo:withExif},patient.token);
+ assert.equal(sanitized.status,200);assert.equal(sanitized.data.photo,photo);
+
  assert.equal((await api(prefix+'/profile-photo',{photo},patient.token)).status,200);
  assert.equal((await api(prefix+'/profile-photo',undefined,patient.token)).data.photo,photo);
  assert.equal((await api(prefix+'/profile-photo?userId='+patient.user.id,undefined,other.token)).status,404);
@@ -144,4 +151,55 @@ test('compact photos are role-scoped, validated, and chat supports simultaneous 
  assert.equal(messages.length,2);assert.equal(messages[0].photo,photo);assert.equal(messages[1].photo,photo);
  assert.equal((await api(prefix+'/profile-photo',{photo:''},patient.token)).status,200);
  assert.equal((await api(prefix+'/profile-photo',undefined,patient.token)).data.photo,'');
+});
+
+test('MFA enrollment, encrypted secret, replay rejection, recovery and admin-only audit',async()=>{
+ const {createHmac}=await import('node:crypto');
+ const prefix='/api/portal',email='mfa-qa@example.invalid',password='mfa-test-password-2026';
+ const otp=(secret,offset=0)=>{
+  const alphabet='ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';let bits='';
+  for(const c of secret)bits+=alphabet.indexOf(c).toString(2).padStart(5,'0');
+  const key=Buffer.from(bits.match(/.{8}/g).map(b=>parseInt(b,2)));
+  const counter=Buffer.alloc(8);counter.writeBigUInt64BE(BigInt(Math.floor(Date.now()/30000)+offset));
+  const h=createHmac('sha1',key).update(counter).digest(),i=h.at(-1)&15;
+  return String((h.readUInt32BE(i)&0x7fffffff)%1000000).padStart(6,'0');
+ };
+ assert.equal((await api(prefix+'/register',{role:'patient',email,name:'MFA QA',password})).status,201);
+ const login=async(code)=>api(prefix+'/login',{role:'patient',email,password,otp:code});
+ const a=(await login('')).data;assert.ok(a.token);
+ assert.equal((await api(prefix+'/audit',undefined,a.token)).status,403);assert.equal((await api(prefix+'/security-traffic',undefined,a.token)).status,403);
+ assert.equal((await api(prefix+'/mfa/setup',{password:'wrong-password-1234'},a.token)).status,401);
+ const setup=await api(prefix+'/mfa/setup',{password},a.token);assert.equal(setup.status,200);assert.match(setup.data.secret,/^[A-Z2-7]+$/);
+ const secret=setup.data.secret;
+ assert.equal((await api(prefix+'/mfa/confirm',{otp:'invalid'},a.token)).status,400);
+ const finish=await api(prefix+'/mfa/confirm',{otp:otp(secret)},a.token);assert.equal(finish.status,200);assert.equal(finish.data.recoveryCodes.length,8);
+ const record=raw.prepare('SELECT * FROM portal_mfa WHERE subject=?').get(a.user.id);
+ assert.ok(record.encrypted_secret&&!record.encrypted_secret.includes(secret));
+ assert.ok(!record.recovery_hashes.includes(finish.data.recoveryCodes[0]));
+ assert.equal((await login('')).status,428);
+ const next=otp(secret,1);assert.equal((await login(next)).status,200);
+ assert.equal((await login(next)).status,401);
+ const recovered=await login(finish.data.recoveryCodes[0]);assert.equal(recovered.status,200);
+ assert.equal((await login(finish.data.recoveryCodes[0])).status,401);
+ raw.exec('DELETE FROM api_rate');
+ const admin=(await api(prefix+'/admin-login',{password:'fictional-test-secret-2026'})).data;
+ const audit=await api(prefix+'/audit',undefined,admin.token);assert.equal(audit.status,200);const traffic=await api(prefix+'/security-traffic',undefined,admin.token);assert.equal(traffic.status,200);assert.equal(traffic.data.windowMinutes,60);
+ assert.ok(audit.data.events.some(x=>x.event==='mfa_enabled'));assert.ok(!JSON.stringify(audit.data).includes(secret));
+ const adminSetup=await api(prefix+'/mfa/setup',{password:'fictional-test-secret-2026'},admin.token);assert.equal(adminSetup.status,200);
+ const adminFinish=await api(prefix+'/mfa/confirm',{otp:otp(adminSetup.data.secret)},admin.token);assert.equal(adminFinish.status,200);
+ assert.equal((await api('/api/admin/login',{password:'fictional-test-secret-2026'})).status,428);
+ assert.equal((await api(prefix+'/admin-login',{password:'fictional-test-secret-2026',otp:adminFinish.data.recoveryCodes[0]})).status,200);
+});
+
+test('daily IP and website registration limits reject bursts but permit other networks',async()=>{
+ const {createHash}=await import('node:crypto');
+ raw.exec('DELETE FROM api_rate'); // independent fixture for day-long counters
+ const day=Math.floor(Date.now()/86400000)*1440,ip='198.51.100.12',digest=createHash('sha256').update(ip).digest('hex');
+ const route='/api/portal/register',password='daily-test-password-2026';
+ raw.prepare('INSERT INTO api_rate(bucket,minute,count) VALUES(?,?,?)').run('portal:register:ip:'+digest+':day',day,10);
+ const reg=(email,ip)=>api(route,{role:'patient',name:'Daily limit QA',email,password},undefined,{'CF-Connecting-IP':ip});
+ assert.equal((await reg('daily-block@example.invalid',ip)).status,429);
+ assert.equal((await reg('daily-allow@example.invalid','198.51.100.13')).status,201);
+ raw.prepare('INSERT INTO api_rate(bucket,minute,count) VALUES(?,?,?) ON CONFLICT(bucket,minute) DO UPDATE SET count=excluded.count').run('portal:register:global:day',day,100);
+ assert.equal((await reg('daily-global-block@example.invalid','198.51.100.14')).status,429);
 });
