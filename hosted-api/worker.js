@@ -135,11 +135,10 @@ async function portalThrottle(req,db,kind,account,max){
 async function portalIdentity(req,db){
  const token=tokenOf(req);if(!/^[a-f0-9]{64}$/.test(token))throw new HttpError(401,'Please sign in.');
  const digest=await sha(token),now=Date.now();
- const a=await db.prepare('SELECT expires FROM admin_sessions WHERE token_hash=? AND expires>?').bind(digest,now).first();
- if(a)return {id:'admin',role:'admin',name:'Administrator',approval:'approved',digest};
- const u=await db.prepare('SELECT u.* FROM portal_sessions s JOIN portal_users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires>?').bind(digest,now).first();
+ // A single indexed lookup for both role types. Never select password verifiers.
+ const u=await db.prepare("SELECT 'admin' AS id,'admin' AS role,'Administrator' AS name,'approved' AS approval,'' AS specialty FROM admin_sessions WHERE token_hash=? AND expires>? UNION ALL SELECT u.id,u.role,u.name,u.approval,u.specialty FROM portal_sessions s JOIN portal_users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires>? LIMIT 1").bind(digest,now,digest,now).first();
  if(!u)throw new HttpError(401,'Session expired. Please sign in again.');
- return {...userPublic(u),email:u.email,digest};
+ return {...userPublic(u),digest};
 }
 function portalRole(u,role){if(u.role!==role)throw new HttpError(403,'You do not have permission for this action.')}
 function portalActive(u){if(u.role==='doctor'&&u.approval!=='approved')throw new HttpError(403,'Your doctor account is awaiting administrator approval.')}
@@ -283,7 +282,7 @@ export default {
  async fetch(req,env){
   const u=new URL(req.url),p=u.pathname,m=req.method,db=env.DB;
   try{
-   if(p==='/setup')return await setup(req,env);
+   if(p==='/setup'){if(!env.ADMIN_OWNER_EMAIL)return setupPage(403,'<p>The standalone administrator is managed through the Cloudflare dashboard and database console. No public password reset is enabled.</p>');return await setup(req,env);}
    if(p==='/')return setupPage(200,'<p>MediNest appointment API is running. This educational service accepts fictional test data only.</p><a class="button" href="https://asif7ahamad1.github.io/medinest-clinic/">Open MediNest</a>');
    if(!p.startsWith('/api/'))throw new HttpError(404,'Not found.');
    sameOrigin(req);

@@ -1,7 +1,7 @@
 const q=id=>document.getElementById(id);
-const API=location.hostname.endsWith('github.io')?'https://medinest-api.axialbatch1024.chatgpt.site':'';
+const API=location.hostname.endsWith('github.io')?'https://medinest-api.hosted-api.workers.dev':'';
 const ROOT='/api/portal';
-let role='patient',register=false,token='',user=null,requests=[],activeTab='',offset=0,chatId='',chatAfter=0,chatTimer=null,chatBusy=false,epoch=0;
+let role='patient',register=false,token='',user=null,requests=[],activeTab='',offset=0,chatId='',chatAfter=0,chatTimer=null,chatBusy=false,chatDelay=5000,epoch=0;
 let selectedDoctor=null,accountOffset=0;
 const el=(tag,text='',cls='')=>{const n=document.createElement(tag);if(text!==null)n.textContent=text;if(cls)n.className=cls;return n};
 const add=(parent,...nodes)=>{parent.append(...nodes);return parent};
@@ -49,7 +49,9 @@ q('auth-form').onsubmit=async ev=>{
 };
 q('legacy-toggle').onclick=()=>{q('legacy-form').hidden=!q('legacy-form').hidden};
 q('legacy-form').onsubmit=async ev=>{ev.preventDefault();const f=ev.currentTarget;try{const r=await api('/api/appointments/lookup',Object.fromEntries(new FormData(f)),false);let a=r.appointment;message(q('legacy-result'),a.reference+' · '+a.date+' '+a.time+' · '+a.status)}catch(err){message(q('legacy-result'),err.message,true)}};
-function stopChat(){if(chatTimer)clearInterval(chatTimer);chatTimer=null;chatId='';chatAfter=0;chatBusy=false}
+function stopChat(){if(chatTimer)clearTimeout(chatTimer);chatTimer=null;chatId='';chatAfter=0;chatBusy=false;chatDelay=5000}
+function scheduleChat(){if(chatTimer)clearTimeout(chatTimer);chatTimer=null;if(chatId&&user&&!document.hidden)chatTimer=setTimeout(()=>{chatTimer=null;refreshChat()},chatDelay)}
+document.addEventListener('visibilitychange',()=>{if(document.hidden){if(chatTimer)clearTimeout(chatTimer);chatTimer=null}else if(chatId){chatDelay=5000;refreshChat()}});
 function endSession(info='Signed out.'){epoch++;stopChat();token='';user=null;requests=[];activeTab='';q('dashboard').hidden=true;q('auth').hidden=false;q('signout').hidden=true;q('panel').replaceChildren();message(q('auth-message'),info)}
 q('signout').onclick=async()=>{try{await portal('/logout',{})}catch{}finally{endSession()}};
 function setStats(entries){const s=q('stats');s.replaceChildren();for(const [n,label] of entries)add(s,add(el('div',null,'stat'),el('strong',String(n)),el('span',label)))}
@@ -144,17 +146,17 @@ async function openChat(id){
  stopChat();chatId=id;chatAfter=0;
  const r=requests.find(x=>x.id===id);if(!r){chatId='';return}
  const panel=q('panel');panel.replaceChildren();const head=add(el('div',null,'card-row'),button('Back to requests',()=>{stopChat();renderRequests(panel)}),el('span',r.status,'chip '+r.status));
- add(panel,head,el('h2',user.role==='patient'?r.doctorName:user.role==='doctor'?r.patientName:r.patientName+' · '+r.doctorName,'spacer'),el('p','Private appointment conversation · automatically refreshes'),el('div',null,'chat'));
+ add(panel,head,el('h2',user.role==='patient'?r.doctorName:user.role==='doctor'?r.patientName:r.patientName+' · '+r.doctorName,'spacer'),el('p','Private appointment conversation · refreshes automatically, pauses when hidden · use Refresh workspace for an immediate check'),el('div',null,'chat'));
  if(user.role!=='admin'&&!['rejected','cancelled'].includes(r.status)){
   const form=el('form',null,'composer'),input=el('textarea');input.placeholder='Type a fictional message…';input.maxLength=1000;input.required=true;input.setAttribute('aria-label','Message');const send=el('button','Send','primary');send.type='submit';
-  add(form,input,send);panel.append(form);form.onsubmit=async e=>{e.preventDefault();const text=input.value.trim();if(!text)return;send.disabled=true;try{await portal('/messages',{id,text});input.value='';await refreshChat()}catch(err){dashboardError(err)}finally{send.disabled=false}};
+  add(form,input,send);panel.append(form);form.onsubmit=async e=>{e.preventDefault();const text=input.value.trim();if(!text)return;send.disabled=true;try{await portal('/messages',{id,text});input.value='';chatDelay=5000;await refreshChat()}catch(err){dashboardError(err)}finally{send.disabled=false}};
  }else panel.append(el('p',user.role==='admin'?'Administrator view: read only.':'This conversation is closed.','muted spacer'));
- await refreshChat();if(chatId===id)chatTimer=setInterval(()=>{if(!document.hidden)refreshChat()},5000);
+ await refreshChat();
 }
 async function refreshChat(){
- if(!chatId||chatBusy||!user)return;const id=chatId,container=q('panel').querySelector('.chat');if(!container)return;chatBusy=true;
- try{let page;do{page=await portal('/messages?id='+encodeURIComponent(id)+'&after='+chatAfter);if(chatId!==id||!container.isConnected)return;for(const m of page.messages){chatAfter=m.id;const mine=m.senderId===user.id,n=el('div',null,'bubble'+(mine?' mine':''));add(n,el('small',m.senderName+' · '+new Date(m.createdAt).toLocaleString()),el('div',m.text));container.append(n)}if(page.messages.length)container.scrollTop=container.scrollHeight}while(page.messages.length===100&&chatId===id);if(!container.children.length)container.append(el('p','No messages yet.','empty'));else if(chatAfter)container.querySelector('.empty')?.remove()}
- catch(e){if(chatId===id)dashboardError(e)}finally{if(chatId===id)chatBusy=false}
+ if(!chatId||chatBusy||!user||document.hidden)return;if(chatTimer)clearTimeout(chatTimer);chatTimer=null;const id=chatId,container=q('panel').querySelector('.chat');if(!container)return;chatBusy=true;let received=false;
+ try{let page;do{page=await portal('/messages?id='+encodeURIComponent(id)+'&after='+chatAfter);if(chatId!==id||!container.isConnected)return;for(const m of page.messages){chatAfter=m.id;const mine=m.senderId===user.id,n=el('div',null,'bubble'+(mine?' mine':''));add(n,el('small',m.senderName+' · '+new Date(m.createdAt).toLocaleString()),el('div',m.text));container.append(n)}if(page.messages.length){received=true;container.scrollTop=container.scrollHeight}}while(page.messages.length===100&&chatId===id);if(!container.children.length)container.append(el('p','No messages yet.','empty'));else if(chatAfter)container.querySelector('.empty')?.remove()}
+ catch(e){if(chatId===id)dashboardError(e)}finally{if(chatId===id){chatBusy=false;chatDelay=received?5000:Math.min(chatDelay*2,30000);scheduleChat()}}
 }
 async function renderAccounts(panel){
  const data=await portal('/accounts?offset='+accountOffset);if(activeTab!=='accounts')return;

@@ -5,7 +5,7 @@ const el=(tag,cls,text)=>{const node=document.createElement(tag);if(cls)node.cla
 const hosted=location.hostname.endsWith('.github.io');
 const demo=new URLSearchParams(location.search).has('demo');
 const remote=hosted&&!demo;
-const apiBase=remote?'https://medinest-api.axialbatch1024.chatgpt.site/api/':'./api/';
+const apiBase=remote?'https://medinest-api.hosted-api.workers.dev/api/':'./api/';
 let adminToken='';
 let storage;try{storage=localStorage}catch{}
 const demoStore=createDemoStore(storage);

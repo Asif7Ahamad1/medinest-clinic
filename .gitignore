@@ -7,3 +7,12 @@ node_modules/
 *.sqlite-wal
 *.sqlite-shm
 .DS_Store
+
+# Cloudflare account-specific deployment config and temporary dumps
+hosted-api/wrangler.toml
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.dump.sql
+.wrangler/
+.dev.vars

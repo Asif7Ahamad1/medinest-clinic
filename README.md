@@ -15,11 +15,11 @@ A responsive, full-stack educational doctor appointment and messaging system. Th
 | Doctor | Register with email, name, specialty and unique password; await administrator approval. After approval, see **only your assigned** patient requests, accept/decline/complete requests and respond in the appointment chat. |
 | Administrator | Owner-controlled password (no public admin registration); review all accounts, approve/suspend doctors, see all requests, read conversations, manage statuses, review previous reference-based bookings. |
 
-Chat polls for new messages every five seconds while the conversation is open and the page is visible. No external emails are sent; doctors' email addresses are stored privately for account login and administrator review. No real physicians are pre-created. This prevents false representation, and gives the owner control over which demo doctors patients can see.
+Chat refreshes adaptively (5–30 seconds) while a conversation is open and visible, slows down when idle, fetches only new messages, and stops when hidden. No external emails are sent; doctors' email addresses are stored privately for account login and administrator review. No real physicians are pre-created. This prevents false representation, and gives the owner control over which demo doctors patients can see.
 
-### Hosted admin setup
+### Hosted administrator and database
 
-[Owner-only password setup](https://medinest-api.axialbatch1024.chatgpt.site/setup). Sign in as the Site owner and choose a unique password of at least 12 characters. Open the main website, choose Admin, and sign in. Never share or commit this password. Public admin is disabled until you finish this setup.
+The backend now runs on the project owner’s independent Cloudflare Workers Free account with its own D1 database, medinest-db. [API health](https://medinest-api.hosted-api.workers.dev/api/health). Use your existing administrator password in MediNest. Public administrator setup/reset is disabled; an owner can reset the salted verifier through the Cloudflare D1 console or the private procedure in hosted-api/README.md. Never share or commit a password, token, or database dump.
 
 ### Local setup (Windows/macOS/Linux)
 
@@ -55,6 +55,8 @@ clinic-scheduler/
 │   └── .nojekyll
 ├── hosted-api/
 │   ├── worker.js          Portable Worker REST routes, auth and authorization
+│   ├── wrangler.toml.example  Cloudflare deployment configuration template
+│   ├── create-admin-reset.mjs  Generates private hashed password reset SQL
 │   ├── schema.sql         Original bookings and admin schema
 │   ├── portal-schema.sql  User, session, request, message tables/indexes
 │   ├── setup-nonce-schema.sql  Single-use owner setup form tokens

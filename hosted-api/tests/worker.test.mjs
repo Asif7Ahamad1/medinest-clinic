@@ -109,3 +109,9 @@ test('public legacy booking is disabled and unused demo account can be removed',
  assert.equal((await api('/api/portal/delete-account',{password},login.token)).status,200);
  assert.equal((await api('/api/portal/me',undefined,login.token)).status,401);
 });
+
+test('standalone Cloudflare workers do not trust replayed Sites identity headers',async()=>{
+ const p=await worker.fetch(new Request(base+'/setup',{headers:{'oai-authenticated-user-id':'owner-id','oai-authenticated-user-email':owner}}),{DB:env.DB});
+ assert.equal(p.status,403);
+ assert.match(await p.text(),/Cloudflare dashboard/);
+});

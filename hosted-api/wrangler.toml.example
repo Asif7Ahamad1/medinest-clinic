@@ -1,0 +1,11 @@
+# Copy to wrangler.toml and replace the two identifiers with values from your Cloudflare account.
+name = "medinest-api"
+main = "worker.js"
+compatibility_date = "2026-12-25"
+workers_dev = true
+account_id = "<your-cloudflare-account-id>"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "medinest-db"
+database_id = "<your-d1-database-id>"
