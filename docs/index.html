@@ -7,7 +7,7 @@
 <meta name="description" content="A demonstration of a responsive clinic appointment scheduler with doctor discovery, slot selection and appointment tracking.">
 <meta name="theme-color" content="#075b55">
 <link rel="stylesheet" href="styles.css">
-<script type="module" src="app.js"></script>
+<script type="module" src="app.js?v=hosted1"></script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -15,7 +15,7 @@
   <div class="wrap bar-inner">
     <a class="brand" href="#home" aria-label="MediNest home"><span class="logo" aria-hidden="true"><svg viewBox="0 0 40 40"><path d="M20 7v26M7 20h26" fill="none" stroke="currentColor" stroke-width="5.5" stroke-linecap="round"/><circle cx="31" cy="9" r="3" fill="#b7e9ce"/></svg></span><span>MediNest<span class="brand-note">Clinic appointments</span></span></a>
     <nav aria-label="Main navigation"><a href="#home" class="nav-link active" data-view="home">Find a doctor</a><a href="#track" class="nav-link" data-view="track">Track booking</a><a href="#admin" class="nav-link" data-view="admin">Admin</a></nav>
-    <span class="mode" id="mode-label">Educational demo</span>
+    <span class="mode" id="mode-label">Checking backend</span>
   </div>
 </header>
 <main id="main">
@@ -30,7 +30,7 @@
       </div>
     </div>
     <div class="wrap">
-      <div class="notice"><span class="notice-icon">i</span><p><strong>Demonstration only.</strong> Doctors and bookings are fictional. Use a made-up patient name; do not enter real medical or personal information.</p></div>
+      <div class="notice"><span class="notice-icon">i</span><p><strong>Demonstration only.</strong> Doctors and bookings are fictional. Live bookings are shared across browsers; use a made-up patient name and never enter real medical or personal information.</p></div>
       <div id="directory" class="directory-heading"><div><p class="eyebrow">Doctor directory</p><h2>Explore specialists</h2></div><p id="results-summary" class="small">Loading doctors…</p></div>
       <div class="directory-layout">
         <div>
@@ -58,7 +58,7 @@
   </section>
   <section id="admin" class="secondary-view wrap" data-panel="admin" hidden>
     <p class="eyebrow">Clinic management</p><h1>Appointment dashboard</h1><p class="view-copy">Review fictional appointments, monitor status and complete or cancel active bookings.</p>
-    <div id="admin-login" class="panel narrow" hidden><h2>Administrator access</h2><p class="small">Enter the password you set in your local configuration file.</p><form id="login-form"><label for="password">Administrator password</label><input id="password" type="password" required autocomplete="current-password"><button class="button primary full" type="submit">Sign in</button><div id="login-message" role="status" class="small"></div></form></div>
+    <div id="admin-login" class="panel narrow" hidden><h2>Administrator access</h2><p class="small">Enter your administrator password. In local mode, it is configured in your .env file.</p><form id="login-form"><label for="password">Administrator password</label><input id="password" type="password" required autocomplete="current-password"><button class="button primary full" type="submit">Sign in</button><div id="login-message" role="status" class="small"></div></form></div>
     <div id="admin-dashboard" hidden>
       <div class="admin-toolbar"><span id="admin-notice" class="small"></span><button class="button outline" id="admin-refresh" type="button">Refresh</button><button class="button outline" id="logout" type="button" hidden>Log out</button></div>
       <div class="metrics" id="metrics"></div><div class="panel table-panel"><div class="table-head"><h2>Appointments</h2><label class="small">Status <select id="status-filter"><option value="">All</option><option value="booked">Booked</option><option value="completed">Completed</option><option value="cancelled">Cancelled</option></select></label></div><div class="table-scroll"><table><thead><tr><th>Reference / Patient</th><th>Doctor</th><th>Date &amp; time</th><th>Status</th><th>Action</th></tr></thead><tbody id="appointments"></tbody></table></div><p id="admin-message" class="small" role="status"></p></div>

@@ -1,9 +1,8 @@
 # MediNest — Doctor Appointment System
 
-**🌐 Live website:** [Open the live MediNest demo](https://asif7ahamad1.github.io/medinest-clinic/)
+**🌐 Live website:** [Open MediNest](https://asif7ahamad1.github.io/medinest-clinic/)
 
-
-A responsive educational clinic-booking project by **Asif Ahamad**. It includes a public browser-based demonstration and a complete local full-stack application. All physicians and appointments are fictional; this is not a real medical service and must not be used for medical records.
+A responsive educational clinic-booking project by **Asif Ahamad**. It includes a public website connected to a hosted database, an optional offline browser demo, and a complete local full-stack application. All physicians and appointments are fictional; this is not a real medical service and must not be used for medical records.
 
 ## What works
 
@@ -15,18 +14,18 @@ A responsive educational clinic-booking project by **Asif Ahamad**. It includes 
 - SQLite's partial unique index prevents simultaneous active bookings of the same doctor's slot on the same date.
 - Cancellation makes a slot available again.
 
-## Two ways to use it
+## Three ways to use it
 
-| Feature | Public GitHub Pages demo | Local full-stack app |
-| --- | --- | --- |
-| Frontend | HTML, CSS, modern JavaScript modules | Same interface |
-| Storage | Browser localStorage (one browser, fictional data) | SQLite database on your computer |
-| API | Simulated in browser | Node.js HTTP REST API |
-| Admin | Open demonstration dashboard | Password-protected admin session |
-| Collision prevention | Same-browser checks; Web Locks when supported | Atomic database unique index |
-| Public shared bookings | No | Local only by default |
+| Feature | Public hosted version | Local full-stack version | Offline browser demo |
+| --- | --- | --- | --- |
+| Frontend | GitHub Pages | Same HTML/CSS/JS | Same interface |
+| Storage | Cloudflare D1 shared SQLite database | SQLite on your computer | Browser localStorage |
+| API | Hosted Worker REST API | Node.js HTTP REST API | Simulated |
+| Admin | Password-protected hosted session, owner setup required | Password-protected local session | Open demo dashboard |
+| Collision prevention | Atomic unique database index | Atomic unique database index | Same-browser checks |
+| Shared bookings | Yes, fictional data only | Local only by default | No |
 
-GitHub Pages only hosts static files; it does not run Node.js or SQLite. The live demo deliberately never sends entries to a shared server. The ZIP includes the actual server and schema. Do not enter real personal or medical data into either demonstration.
+GitHub Pages hosts only frontend files. The live website now calls a separate HTTPS Worker API with a shared D1 database. The optional browser-only demo is available via `?demo`. The downloaded project continues to run locally without needing the hosted service. Never enter real patient or medical information.
 
 ## Run the full-stack project locally
 
@@ -74,6 +73,7 @@ clinic-scheduler/
 │   ├── core.js            Doctors, dates, validation and slot calculation
 │   ├── demo-store.js      Browser demo persistence and booking logic
 │   └── .nojekyll          Publish files unchanged
+├── hosted-api/            Hosted Worker API, D1 schema and deployment/test notes
 ├── db/schema.sql          SQL schema and indexes
 ├── server.js              HTTP server, REST routes, SQLite and admin sessions
 ├── tests/                 API integration and browser-storage logic tests
@@ -112,8 +112,8 @@ On macOS/Linux use `npm test`. The tests exercise the actual HTTP API with an in
 
 ## Publish the frontend
 
-For a project repository on GitHub, choose **Settings → Pages → Deploy from a branch**, branch `main`, folder `/docs`, then save. The static page URL is normally `https://<username>.github.io/<repository>/`. The backend code remains available in the repository/ZIP for local running; GitHub Pages will not execute it.
+For a project repository on GitHub, choose **Settings → Pages → Deploy from a branch**, branch `main`, folder `/docs`, then save. The static page URL is normally `https://<username>.github.io/<repository>/`. GitHub Pages will not execute backend code. The frontend selects its separate HTTPS API on GitHub Pages; the same source runs the local Node backend at localhost. See hosted-api/README.md for the hosted implementation.
 
 ## Configuration and passwords
 
-Only `.env.example` is shipped. Create your own `.env` using the instructions above. The demo has no preset real credentials. Nothing in this repository is a real patient or clinician record.
+The public hosted Admin requires the project owner to privately set a password through the backend setup page. That credential is not committed in this repository. For the local app, only `.env.example` is shipped. Create your own `.env` using the instructions above. The demo has no preset real credentials. Nothing in this repository is a real patient or clinician record.

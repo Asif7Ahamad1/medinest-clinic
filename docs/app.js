@@ -2,12 +2,20 @@ import { doctors as demoDoctors, nextDate, validDate, validateBooking, displayDa
 import { createDemoStore, STORAGE_KEY } from './demo-store.js';
 const $=id=>document.getElementById(id);
 const el=(tag,cls,text)=>{const node=document.createElement(tag);if(cls)node.className=cls;if(text!==undefined)node.textContent=text;return node};
-const demo=location.hostname.endsWith('.github.io')||new URLSearchParams(location.search).has('demo');
+const hosted=location.hostname.endsWith('.github.io');
+const demo=new URLSearchParams(location.search).has('demo');
+const remote=hosted&&!demo;
+const apiBase=remote?'https://medinest-api.axialbatch1024.chatgpt.site/api/':'./api/';
+let adminToken='';
 let storage;try{storage=localStorage}catch{}
 const demoStore=createDemoStore(storage);
 async function request(path,method='GET',data){
-  const res=await fetch('./api/'+path,{method,credentials:'same-origin',headers:data?{'Content-Type':'application/json'}:{},body:data?JSON.stringify(data):undefined});
-  const value=await res.json();if(!res.ok){const err=new Error(value.error||'Request failed.');err.status=res.status;throw err}return value;
+  const headers=data?{'Content-Type':'application/json'}:{};
+  if(remote&&adminToken&&path.startsWith('admin/'))headers.Authorization='Bearer '+adminToken;
+  let res;
+  try{res=await fetch(apiBase+path,{method,credentials:remote?'omit':'same-origin',headers,body:data?JSON.stringify(data):undefined});}catch{throw new Error('Could not reach the shared backend. Check your connection and try again.')}
+  let value;try{value=await res.json()}catch{throw new Error('Backend is temporarily unavailable.')}
+  if(!res.ok){const err=new Error(value.error||'Request failed.');err.status=res.status;if(remote&&res.status===401)adminToken='';throw err}return value;
 }
 function withDemoLock(callback){return navigator.locks?.request?navigator.locks.request('medinest-appointments',callback):Promise.resolve(callback())}
 const api={
@@ -18,8 +26,8 @@ const api={
  cancel:async(reference,key)=>demo?withDemoLock(()=>demoStore.cancel(reference,key)):(await request('appointments/cancel','POST',{reference,key})).appointment,
  list:async()=>demo?demoStore.list():(await request('admin/appointments')).appointments,
  setStatus:async(reference,status)=>demo?withDemoLock(()=>demoStore.adminStatus(reference,status)):(await request('admin/status','POST',{reference,status})).appointment,
- login:async(password)=>request('admin/login','POST',{password}),
- logout:async()=>request('admin/logout','POST',{})
+ login:async(password)=>{const result=await request('admin/login','POST',{password});if(remote)adminToken=result.token||'';return result},
+ logout:async()=>{try{return await request('admin/logout','POST',{})}finally{adminToken=''}}
 };
 let doctors=[], selectedDoctor=null, chosenTime=null, slots=[], fetching=0, booking=false, adminRecords=[], tracked=null, trackingCredentials=null;
 const doctorById=id=>doctors.find(d=>d.id===id)||demoDoctors.find(d=>d.id===id);
@@ -96,7 +104,7 @@ function renderAdmin(){
 }
 async function loadAdmin(){
  try{adminRecords=await api.list();$('admin-login').hidden=true;$('admin-dashboard').hidden=false;$('logout').hidden=demo;
- message('admin-notice',demo?'Demo admin: fictional appointments are visible only in this browser.':'Signed in · local SQLite records');
+ message('admin-notice',demo?'Demo admin: fictional appointments are visible only in this browser.':remote?'Signed in · shared database records':'Signed in · local SQLite records');
  renderAdmin()}catch(e){$('admin-dashboard').hidden=true;$('admin-login').hidden=false;message('login-message',e.status===401?'':e.message)}
 }
 $('login-form').addEventListener('submit',async e=>{e.preventDefault();try{await api.login($('password').value);$('password').value='';message('login-message','');await loadAdmin()}catch(err){message('login-message',err.message)}});
@@ -114,9 +122,9 @@ function navigate(){
 }
 window.addEventListener('hashchange',navigate);
 if(demo)window.addEventListener('storage',e=>{if(e.key===STORAGE_KEY&&location.hash==='#admin')loadAdmin();else if(e.key===STORAGE_KEY&&selectedDoctor)refreshSlots()});
-$('mode-label').textContent=demo?(demoStore.persistent?'Browser demo':'Temporary demo'):'Local database';
+$('mode-label').textContent=demo?(demoStore.persistent?'Browser demo':'Temporary demo'):remote?'Connecting…':'Local database';
 async function init(){
- try{doctors=await api.doctors();for(const specialty of [...new Set(doctors.map(d=>d.specialty))].sort()){const option=el('option','',specialty);option.value=specialty;$('specialty').append(option)}renderDoctors();navigate()}
- catch(e){$('doctors').replaceChildren(el('div','empty','Could not load doctors: '+e.message));message('results-summary','Unable to load')}
+ try{if(remote){const health=await request('health');if(health.database!=='connected')throw new Error('Database unavailable');$('mode-label').textContent='Connected database';if(!health.adminConfigured)$('admin-login').querySelector('p').textContent='For hosted administration, the owner must first configure a password privately.';}doctors=await api.doctors();for(const specialty of [...new Set(doctors.map(d=>d.specialty))].sort()){const option=el('option','',specialty);option.value=specialty;$('specialty').append(option)}renderDoctors();navigate()}
+ catch(e){if(remote)$('mode-label').textContent='Backend unavailable';$('doctors').replaceChildren(el('div','empty','Could not load doctors: '+e.message));message('results-summary','Unable to load')}
 }
 init();
