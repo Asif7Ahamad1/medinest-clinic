@@ -1,5 +1,8 @@
 # MediNest — Doctor Appointment System
 
+**🌐 Live website:** [Open the live MediNest demo](https://asif7ahamad1.github.io/medinest-clinic/)
+
+
 A responsive educational clinic-booking project by **Asif Ahamad**. It includes a public browser-based demonstration and a complete local full-stack application. All physicians and appointments are fictional; this is not a real medical service and must not be used for medical records.
 
 ## What works
