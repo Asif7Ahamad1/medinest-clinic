@@ -19,10 +19,10 @@ const staticFiles={'/':'index.html','/index.html':'index.html','/styles.css':'st
 const mime={'.html':'text/html; charset=utf-8','.css':'text/css; charset=utf-8','.js':'text/javascript; charset=utf-8'};
 const plain=(res,status,data,extra={})=>{res.writeHead(status,{...apiHeaders,...extra});res.end(JSON.stringify(data));};
 class HttpError extends Error{constructor(status,message){super(message);this.status=status}}
-async function body(req){
+async function body(req,max=8192){
  if(!String(req.headers['content-type']||'').startsWith('application/json'))throw new HttpError(415,'JSON body required.');
  const chunks=[];let bytes=0;
- for await(const chunk of req){bytes+=chunk.length;if(bytes>8192)throw new HttpError(413,'Request too large.');chunks.push(chunk)}
+ for await(const chunk of req){bytes+=chunk.length;if(bytes>max)throw new HttpError(413,'Request too large.');chunks.push(chunk)}
  try{const item=JSON.parse(Buffer.concat(chunks).toString('utf8'));if(!item||typeof item!=='object'||Array.isArray(item))throw Error();return item}catch{throw new HttpError(400,'Invalid JSON body.')}
 }
 const keyInput=input=>typeof input.reference==='string'&&input.reference.length<=40&&typeof input.key==='string'&&input.key.length<=60;
@@ -57,7 +57,7 @@ export function createClinicServer({database=':memory:',adminPassword='',trusted
    }
    if(m==='POST')sameOrigin(req);
    if(p.startsWith('/api/portal/')||(p==='/api/admin/appointments'&&req.headers.authorization))return await handlePortal(req,res,u,body);
-   if(m==='GET'&&p==='/api/health')return plain(res,200,{mode:'server',database:'connected',portalVersion:2,adminConfigured:!!adminPassword});
+   if(m==='GET'&&p==='/api/health')return plain(res,200,{mode:'server',database:'connected',portalVersion:3,adminConfigured:!!adminPassword});
    if(m==='GET'&&p==='/api/doctors')return plain(res,200,{doctors});
    if(m==='GET'&&p==='/api/slots'){
     const doctorId=u.searchParams.get('doctorId'),date=u.searchParams.get('date');

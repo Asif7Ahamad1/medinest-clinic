@@ -17,7 +17,7 @@ async function api(path,body,authorized=true){
 }
 const portal=(path,body,auth=true)=>api(ROOT+path,body,auth);
 async function health(){
- try{const r=await api('/api/health',undefined,false);q('health').textContent=r.portalVersion===2?'Connected database':'Connected';q('health').className='connection good'}catch{q('health').textContent='Connection unavailable';q('health').className='connection bad'}
+ try{const r=await api('/api/health',undefined,false);q('health').textContent=r.portalVersion>=2?'Connected database':'Connected';q('health').className='connection good'}catch{q('health').textContent='Connection unavailable';q('health').className='connection bad'}
 }
 function showField(id,show,required=false){const n=q(id);n.hidden=!show;const input=n.querySelector('input,select');input.disabled=!show;input.required=show&&required}
 function authMode(){
@@ -96,6 +96,54 @@ async function renderTab(){
  if(activeTab==='security')renderSecurity(p);
 }
 q('refresh').onclick=async()=>{message(q('dash-message'),'');if(chatId){await refreshChat();return}await showWorkspace()};
+// Decode locally and re-encode to compact JPEG, discarding source metadata.
+const initialsFor=name=>name.split(/\s+/).slice(0,2).map(x=>x[0]?.toUpperCase()).join('')||'MN';
+function imageNode(photo,alt,cls){
+ const node=el('img',null,cls);node.alt=alt;node.loading='lazy';node.decoding='async';node.src='data:image/jpeg;base64,'+photo;return node;
+}
+function userAvatar(name,photo=''){
+ const node=el('div',null,'avatar');if(photo)node.append(imageNode(photo,name+' profile photo','avatar-img'));else node.textContent=initialsFor(name);return node;
+}
+const photoInput=()=>{const n=el('input');n.type='file';n.accept='image/jpeg,image/png,image/webp';return n};
+async function compressPhoto(file,profile=false){
+ if(!file||!['image/jpeg','image/png','image/webp'].includes(file.type))throw Error('Choose a JPG, PNG or WebP image.');
+ if(file.size>8*1024*1024)throw Error('Choose a photo under 8 MB.');
+ const bound=profile?192:640,max=profile?16384:65536;
+ let bitmap,objectUrl;
+ try{
+  if(typeof createImageBitmap==='function')bitmap=await createImageBitmap(file);
+  else{objectUrl=URL.createObjectURL(file);bitmap=new Image();bitmap.src=objectUrl;await bitmap.decode()}
+  const width=bitmap.width||bitmap.naturalWidth,height=bitmap.height||bitmap.naturalHeight;
+  if(!width||!height||width*height>25000000)throw Error('Choose a smaller image.');
+  const canvas=document.createElement('canvas');
+  let scale=Math.min(1,bound/Math.max(width,height));
+  for(let attempt=0;attempt<6;attempt++){
+   canvas.width=Math.max(1,Math.round(width*scale));canvas.height=Math.max(1,Math.round(height*scale));
+   const ctx=canvas.getContext('2d');ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(bitmap,0,0,canvas.width,canvas.height);
+   for(const quality of [.82,.65,.48,.32]){
+    const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',quality));
+    if(blob&&blob.size<=max){
+     const result=await new Promise((resolve,reject)=>{const fr=new FileReader();fr.onload=()=>resolve(String(fr.result).split(',')[1]);fr.onerror=reject;fr.readAsDataURL(blob)});
+     return result;
+    }
+   }
+   scale*=.75;
+  }
+  throw Error('Unable to compress this photo. Try a smaller image.');
+ }finally{if(typeof bitmap?.close==='function')bitmap.close();if(objectUrl)URL.revokeObjectURL(objectUrl)}
+}
+function profileSection(panel){
+ const person=user,stamp=epoch,section=el('section',null,'book-form photo-profile');
+ const preview=userAvatar(person.name),status=el('div','','notice');status.hidden=true;
+ const file=photoInput();file.setAttribute('aria-label','Profile photo');const save=el('button','Save profile photo','primary');save.type='submit';save.disabled=true;
+ const remove=button('Remove photo',async()=>{try{await portal('/profile-photo',{photo:''});preview.replaceChildren();preview.textContent=initialsFor(person.name);remove.hidden=true;message(status,'Photo removed.')}catch(e){message(status,e.message,true)}},'danger');remove.hidden=true;
+ const form=el('form');let pending='',revision=0;
+ add(form,add(el('label','Choose a photo (JPG, PNG or WebP)'),file),el('p','Automatically resized to a small profile photo. Use a non-sensitive image.','muted'),add(el('div',null,'actions'),save,remove),status);
+ add(section,el('h3','Profile photo'),preview,form);panel.append(section);
+ portal('/profile-photo').then(r=>{if(stamp!==epoch||!section.isConnected||revision)return;if(r.photo){preview.replaceChildren(imageNode(r.photo,person.name+' profile photo','avatar-img'));remove.hidden=false}}).catch(e=>message(status,e.message,true));
+ file.onchange=async()=>{const thisRevision=++revision;save.disabled=true;pending='';message(status,'Preparing photo…');try{const value=await compressPhoto(file.files[0],true);if(thisRevision!==revision)return;pending=value;preview.replaceChildren(imageNode(pending,'Selected photo','avatar-img'));save.disabled=false;message(status,'Photo ready to save.')}catch(e){if(thisRevision===revision)message(status,e.message,true)}};
+ form.onsubmit=async e=>{e.preventDefault();if(!pending)return;save.disabled=true;try{await portal('/profile-photo',{photo:pending});pending='';file.value='';remove.hidden=false;message(status,'Profile photo saved.')}catch(err){save.disabled=false;message(status,err.message,true)}};
+}
 const dateString=d=>[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');
 function dateAfter(n){const d=new Date();d.setDate(d.getDate()+n);return dateString(d)}
 function formatDate(date){return new Date(date+'T12:00:00').toLocaleDateString(undefined,{weekday:'short',month:'short',day:'numeric',year:'numeric'})}
@@ -103,8 +151,8 @@ async function renderDoctors(panel){
  const stamp=epoch;panel.replaceChildren(el('h2','Find a doctor'),el('p','Choose an approved doctor and request a convenient appointment.'));
  const data=await portal('/doctors');if(stamp!==epoch||activeTab!=='doctors')return;
  if(!data.doctors.length){panel.append(el('p','No doctors have been approved yet. Registered doctors appear here once the administrator approves them.','empty'));return}
- const grid=el('div',null,'doctor-grid');for(const d of data.doctors){const initials=d.name.split(/\s+/).slice(0,2).map(x=>x[0]?.toUpperCase()).join('');
- const card=add(el('article',null,'doctor-card'),el('div',initials,'avatar'),el('h3',d.name),el('p',d.specialty),button('Request appointment',()=>bookingForm(d,panel),'primary'));grid.append(card)}
+ const grid=el('div',null,'doctor-grid');for(const d of data.doctors){
+ const card=add(el('article',null,'doctor-card'),userAvatar(d.name,d.photo),el('h3',d.name),el('p',d.specialty),button('Request appointment',()=>bookingForm(d,panel),'primary'));grid.append(card)}
  panel.append(grid);
 }
 function bookingForm(d,panel){
@@ -147,29 +195,39 @@ async function openChat(id){
  const r=requests.find(x=>x.id===id);if(!r){chatId='';return}
  const panel=q('panel');panel.replaceChildren();const head=add(el('div',null,'card-row'),button('Back to requests',()=>{stopChat();renderRequests(panel)}),el('span',r.status,'chip '+r.status));
  add(panel,head,el('h2',user.role==='patient'?r.doctorName:user.role==='doctor'?r.patientName:r.patientName+' · '+r.doctorName,'spacer'),el('p','Private appointment conversation · refreshes automatically, pauses when hidden · use Refresh workspace for an immediate check'),el('div',null,'chat'));
+ if(user.role!=='admin'){
+  const person=user.role==='patient'?{id:r.doctorId,name:r.doctorName}:{id:r.patientId,name:r.patientName},avatar=userAvatar(person.name);
+  head.prepend(avatar);
+  portal('/profile-photo?userId='+encodeURIComponent(person.id)).then(data=>{if(chatId===id&&avatar.isConnected&&data.photo)avatar.replaceChildren(imageNode(data.photo,person.name+' profile photo','avatar-img'))}).catch(()=>{});
+ }
  if(user.role!=='admin'&&!['rejected','cancelled'].includes(r.status)){
-  const form=el('form',null,'composer'),input=el('textarea');input.placeholder='Type a message…';input.maxLength=1000;input.required=true;input.setAttribute('aria-label','Message');const send=el('button','Send','primary');send.type='submit';
-  add(form,input,send);panel.append(form);form.onsubmit=async e=>{e.preventDefault();const text=input.value.trim();if(!text)return;send.disabled=true;try{await portal('/messages',{id,text});input.value='';chatDelay=5000;await refreshChat()}catch(err){dashboardError(err)}finally{send.disabled=false}};
+  const form=el('form',null,'composer photo-composer'),input=el('textarea');input.placeholder='Type a message…';input.maxLength=1000;input.setAttribute('aria-label','Message');const send=el('button','Send','primary');send.type='submit';
+  const file=photoInput();file.setAttribute('aria-label','Attach photo');const preview=el('div',null,'attachment-preview');preview.hidden=true;let pending='',revision=0;
+  const clear=()=>{revision++;pending='';file.value='';preview.replaceChildren();preview.hidden=true;send.disabled=false};
+  const tools=add(el('div',null,'photo-controls'),add(el('label','Attach photo'),file),send);
+  add(form,input,preview,tools,el('p','Photos are compressed automatically. Do not upload medical or identity documents. Maximum 20 photos per conversation.','muted'));panel.append(form);
+  file.onchange=async()=>{const seq=++revision;send.disabled=true;pending='';preview.hidden=false;preview.replaceChildren(el('span','Preparing photo…'));try{const value=await compressPhoto(file.files[0]);if(seq!==revision)return;pending=value;preview.replaceChildren(imageNode(pending,'Selected attachment','chat-photo'),button('Remove',clear));send.disabled=false}catch(e){if(seq!==revision)return;clear();dashboardError(e)}};
+  form.onsubmit=async e=>{e.preventDefault();const text=input.value.trim();if(!text&&!pending)return;send.disabled=true;try{await portal('/messages',{id,text,photo:pending});input.value='';clear();chatDelay=5000;await refreshChat()}catch(err){dashboardError(err)}finally{send.disabled=false}};
  }else panel.append(el('p',user.role==='admin'?'Administrator view: read only.':'This conversation is closed.','muted spacer'));
  await refreshChat();
 }
 async function refreshChat(){
  if(!chatId||chatBusy||!user||document.hidden)return;if(chatTimer)clearTimeout(chatTimer);chatTimer=null;const id=chatId,container=q('panel').querySelector('.chat');if(!container)return;chatBusy=true;let received=false;
- try{let page;do{page=await portal('/messages?id='+encodeURIComponent(id)+'&after='+chatAfter);if(chatId!==id||!container.isConnected)return;for(const m of page.messages){chatAfter=m.id;const mine=m.senderId===user.id,n=el('div',null,'bubble'+(mine?' mine':''));add(n,el('small',m.senderName+' · '+new Date(m.createdAt).toLocaleString()),el('div',m.text));container.append(n)}if(page.messages.length){received=true;container.scrollTop=container.scrollHeight}}while(page.messages.length===100&&chatId===id);if(!container.children.length)container.append(el('p','No messages yet.','empty'));else if(chatAfter)container.querySelector('.empty')?.remove()}
+ try{let page;do{page=await portal('/messages?id='+encodeURIComponent(id)+'&after='+chatAfter);if(chatId!==id||!container.isConnected)return;for(const m of page.messages){chatAfter=m.id;const mine=m.senderId===user.id,n=el('div',null,'bubble'+(mine?' mine':''));add(n,el('small',m.senderName+' · '+new Date(m.createdAt).toLocaleString()));if(m.text)n.append(el('div',m.text));if(m.photo)n.append(imageNode(m.photo,'Photo attachment','chat-photo'));container.append(n)}if(page.messages.length){received=true;container.scrollTop=container.scrollHeight}}while(page.messages.length===50&&chatId===id);if(!container.children.length)container.append(el('p','No messages yet.','empty'));else if(chatAfter)container.querySelector('.empty')?.remove()}
  catch(e){if(chatId===id)dashboardError(e)}finally{if(chatId===id){chatBusy=false;chatDelay=received?5000:Math.min(chatDelay*2,30000);scheduleChat()}}
 }
 async function renderAccounts(panel){
  const data=await portal('/accounts?offset='+accountOffset);if(activeTab!=='accounts')return;
  panel.replaceChildren(el('h2','Accounts & doctor approvals'),el('p','Review registrations. Approve only authorized doctor accounts. Email ownership and professional credentials are not verified by this application.'));
  const list=el('div',null,'request-list');
- for(const a of data.accounts){const card=el('article',null,'account-card');add(card,add(el('div',null,'card-row'),el('strong',a.name+' · '+a.role),el('span',a.approval,'chip '+a.approval)),el('p',a.email+(a.specialty?' · '+a.specialty:'')));
+ for(const a of data.accounts){const card=el('article',null,'account-card');add(card,add(el('div',null,'card-row'),add(el('div',null,'account-identity'),userAvatar(a.name,a.photo),el('strong',a.name+' · '+a.role)),el('span',a.approval,'chip '+a.approval)),el('p',a.email+(a.specialty?' · '+a.specialty:'')));
  if(a.role==='doctor'){const act=el('div',null,'actions');for(const status of ['approved','rejected'])if(a.approval!==status){act.append(button(status==='approved'?'Approve doctor':'Reject / suspend',async()=>{if(!confirm('Change doctor approval to '+status+'?'))return;try{await portal('/approve',{id:a.id,approval:status});await renderAccounts(panel)}catch(e){dashboardError(e)}},status==='approved'?'primary':'danger'))}card.append(act)}
  list.append(card)}
  if(!data.accounts.length)list.append(el('p','No accounts registered yet.','empty'));panel.append(list);pageControls(panel,accountOffset,data.accounts.length,async n=>{accountOffset=n;await renderAccounts(panel)});
 }
 function renderSecurity(panel){
  panel.replaceChildren(el('h2','Account security'),el('p','Your password is never displayed or saved in readable form. Sign out when using a shared device.'));
- const form=el('form',null,'book-form'),pass=el('input');pass.type='password';pass.required=true;pass.minLength=12;pass.maxLength=128;pass.autocomplete='current-password';
+ profileSection(panel);const form=el('form',null,'book-form'),pass=el('input');pass.type='password';pass.required=true;pass.minLength=12;pass.maxLength=128;pass.autocomplete='current-password';
  const submit=el('button','Delete unused account','danger spacer');submit.type='submit';
  add(form,el('h3','Remove unused account'),el('p','Accounts without appointment history can be deleted. This action cannot be undone.'),add(el('label','Confirm password'),pass),submit);panel.append(form);
  form.onsubmit=async e=>{e.preventDefault();if(!confirm('Permanently delete this unused account?'))return;submit.disabled=true;try{await portal('/delete-account',{password:pass.value});endSession('Your unused account was deleted.')}catch(err){dashboardError(err)}finally{submit.disabled=false}};

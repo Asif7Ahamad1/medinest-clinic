@@ -59,9 +59,9 @@ async function boundedText(req,max=8192){
  const reader=req.body.getReader(),decoder=new TextDecoder();let size=0,out='';
  try{while(true){const {value,done}=await reader.read();if(done)break;size+=value.byteLength;if(size>max){await reader.cancel();throw new HttpError(413,'Request too large.')}out+=decoder.decode(value,{stream:true})}return out+decoder.decode()}finally{reader.releaseLock()}
 }
-async function body(req){
+async function body(req,max=8192){
  if(!String(req.headers.get('content-type')||'').startsWith('application/json'))throw new HttpError(415,'JSON required.');
- const txt=await boundedText(req);try{const v=JSON.parse(txt);if(!v||typeof v!=='object'||Array.isArray(v))throw Error();return v}catch{throw new HttpError(400,'Invalid JSON.')}
+ const txt=await boundedText(req,max);try{const v=JSON.parse(txt);if(!v||typeof v!=='object'||Array.isArray(v))throw Error();return v}catch{throw new HttpError(400,'Invalid JSON.')}
 }
 async function limit(db,bucket,max,windowMinutes=1){
  const currentMinute=Math.floor(Date.now()/60000),minute=Math.floor(currentMinute/windowMinutes)*windowMinutes;
@@ -121,6 +121,30 @@ const emailOf=v=>typeof v==='string'?v.trim().toLowerCase():'';
 const validEmail=v=>v.length<=254&&/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v);
 const validPassword=v=>typeof v==='string'&&v.length>=12&&v.length<=128;
 const cleanText=(v,min,max)=>typeof v==='string'&&v.trim().length>=min&&v.trim().length<=max&&!/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(v)?v.trim():null;
+const photoLimit={profile:16384,chat:65536};
+function checkedPhoto(value,kind){
+ if(typeof value!=='string')throw new HttpError(400,'Upload a valid photo.');
+ if(!value)return '';
+ const max=photoLimit[kind],edge=kind==='profile'?192:640;
+ if(value.length>Math.ceil(max/3)*4||value.length%4!==0||!/^[A-Za-z0-9+/]+={0,2}$/.test(value))throw new HttpError(400,'Photo exceeds the size limit or is invalid.');
+ let bytes;try{bytes=atob(value)}catch{throw new HttpError(400,'Invalid photo.')}
+ const byte=i=>bytes.charCodeAt(i),n=bytes.length;
+ if(n>max||n<12||byte(0)!==255||byte(1)!==216||byte(n-2)!==255||byte(n-1)!==217)throw new HttpError(400,'Only compressed JPEG photos are accepted.');
+ let found=false;
+ for(let i=2;i+4<n;){
+  if(byte(i++)!==255)break;while(i<n&&byte(i)===255)i++;
+  const marker=byte(i++);if(marker===218||marker===217)break;
+  if(i+1>=n)break;const size=(byte(i)<<8)|byte(i+1);if(size<2||i+size>n)break;
+  if([192,193,194].includes(marker)&&size>=8){
+   const h=(byte(i+3)<<8)|byte(i+4),w=(byte(i+5)<<8)|byte(i+6);
+   if(!w||!h||w>edge||h>edge)throw new HttpError(400,'Photo dimensions are too large.');
+   found=true;
+  }
+  i+=size;
+ }
+ if(!found)throw new HttpError(400,'Invalid JPEG image.');
+ return value;
+}
 const portalSlots=Array.from({length:16},(_,i)=>String(9+Math.floor(i/2)).padStart(2,'0')+':'+(i%2?'30':'00'));
 async function portalVerifier(password,salt){
  const key=await crypto.subtle.importKey('raw',enc.encode(password),'PBKDF2',false,['deriveBits']);
@@ -192,6 +216,25 @@ async function portal(req,env,u){
   await db.prepare(who.role==='admin'?'DELETE FROM admin_sessions WHERE token_hash=?':'DELETE FROM portal_sessions WHERE token_hash=?').bind(who.digest).run();
   return reply(200,{authenticated:false});
  }
+ if(m==='GET'&&p==='/profile-photo'){
+  const target=u.searchParams.get('userId')||who.id;
+  if(!/^[a-f0-9]{32}$/.test(target))throw new HttpError(404,'Profile not found.');
+  if(target!==who.id&&who.role!=='admin'){
+   portalActive(who);
+   const allowed=await db.prepare("SELECT 1 AS ok FROM portal_users WHERE id=? AND role='doctor' AND approval='approved' AND ?='patient' UNION ALL SELECT 1 AS ok FROM portal_requests WHERE (patient_id=? AND doctor_id=?) OR (patient_id=? AND doctor_id=?) LIMIT 1").bind(target,who.role,who.id,target,target,who.id).first();
+   if(!allowed)throw new HttpError(404,'Profile not found.');
+  }
+  const row=await db.prepare('SELECT photo FROM portal_avatars WHERE user_id=?').bind(target).first();
+  return reply(200,{photo:row?.photo||''});
+ }
+ if(m==='POST'&&p==='/profile-photo'){
+  if(who.role==='admin')throw new HttpError(403,'Administrator cannot use this route.');
+  await limit(db,'portal-avatar:'+who.id,6);
+  const {photo}=await body(req,25000),value=checkedPhoto(photo,'profile');
+  if(value)await db.prepare('INSERT INTO portal_avatars(user_id,photo,updated_at) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET photo=excluded.photo,updated_at=excluded.updated_at').bind(who.id,value,new Date().toISOString()).run();
+  else await db.prepare('DELETE FROM portal_avatars WHERE user_id=?').bind(who.id).run();
+  return reply(200,{photo:value});
+ }
  if(m==='POST'&&p==='/delete-account'){
   if(who.role==='admin')throw new HttpError(403,'Administrator cannot use this route.');
   const data=await body(req);
@@ -201,13 +244,13 @@ async function portal(req,env,u){
   if(!acct||!equals(await portalVerifier(data.password,acct.salt),acct.verifier))throw new HttpError(401,'Incorrect password.');
   const related=await db.prepare('SELECT id FROM portal_requests WHERE patient_id=? OR doctor_id=? LIMIT 1').bind(who.id,who.id).first();
   if(related)throw new HttpError(409,'This account has appointment history. Contact the administrator.');
-  await db.batch([db.prepare('DELETE FROM portal_sessions WHERE user_id=?').bind(who.id),db.prepare('DELETE FROM portal_users WHERE id=?').bind(who.id)]);
+  await db.batch([db.prepare('DELETE FROM portal_avatars WHERE user_id=?').bind(who.id),db.prepare('DELETE FROM portal_sessions WHERE user_id=?').bind(who.id),db.prepare('DELETE FROM portal_users WHERE id=?').bind(who.id)]);
   return reply(200,{deleted:true});
  }
  if(m==='GET'&&p==='/accounts'){
   portalRole(who,'admin');
   const offset=Math.max(0,Math.min(10000,Number(u.searchParams.get('offset'))||0));
-  const rows=(await db.prepare('SELECT id,role,name,email,specialty,approval,created_at FROM portal_users ORDER BY created_at DESC,id LIMIT 100 OFFSET ?').bind(Math.floor(offset)).all()).results||[];
+  const rows=(await db.prepare("SELECT u.id,u.role,u.name,u.email,u.specialty,u.approval,u.created_at,COALESCE(a.photo,'') AS photo FROM portal_users u LEFT JOIN portal_avatars a ON a.user_id=u.id ORDER BY u.created_at DESC,u.id LIMIT 100 OFFSET ?").bind(Math.floor(offset)).all()).results||[];
   return reply(200,{accounts:rows});
  }
  if(m==='POST'&&p==='/approve'){
@@ -221,7 +264,7 @@ async function portal(req,env,u){
  portalActive(who);
  if(m==='GET'&&p==='/doctors'){
   portalRole(who,'patient');
-  const rows=(await db.prepare("SELECT id,name,specialty FROM portal_users WHERE role='doctor' AND approval='approved' ORDER BY name LIMIT 100").all()).results||[];
+  const rows=(await db.prepare("SELECT u.id,u.name,u.specialty,COALESCE(a.photo,'') AS photo FROM portal_users u LEFT JOIN portal_avatars a ON a.user_id=u.id WHERE u.role='doctor' AND u.approval='approved' ORDER BY u.name LIMIT 100").all()).results||[];
   return reply(200,{doctors:rows});
  }
  if(m==='GET'&&p==='/slots'){
@@ -262,17 +305,20 @@ async function portal(req,env,u){
  if(m==='GET'&&p==='/messages'){
   const id=u.searchParams.get('id');await requestFor(db,who,id);
   const after=Math.max(0,Math.min(Number.MAX_SAFE_INTEGER,Math.floor(Number(u.searchParams.get('after'))||0)));
-  const rows=(await db.prepare('SELECT m.id,m.sender_id AS senderId,m.text,m.created_at AS createdAt,u.name AS senderName,u.role AS senderRole FROM portal_messages m JOIN portal_users u ON u.id=m.sender_id WHERE m.request_id=? AND m.id>? ORDER BY m.id LIMIT 100').bind(id,after).all()).results||[];
+  const rows=(await db.prepare('SELECT m.id,m.sender_id AS senderId,m.text,m.photo,m.created_at AS createdAt,u.name AS senderName,u.role AS senderRole FROM portal_messages m JOIN portal_users u ON u.id=m.sender_id WHERE m.request_id=? AND m.id>? ORDER BY m.id LIMIT 50').bind(id,after).all()).results||[];
   return reply(200,{messages:rows});
  }
  if(m==='POST'&&p==='/messages'){
   if(who.role==='admin')throw new HttpError(403,'Administrator has read-only conversation access.');
   await limit(db,'portal-message:'+who.id,30);
-  const {id,text}=await body(req),r=await requestFor(db,who,id),message=cleanText(text,1,1000);
-  if(!message)throw new HttpError(400,'Enter a message between 1 and 1000 characters.');
+  const data=await body(req,92000),{id}=data,r=await requestFor(db,who,id);
+  const photo=checkedPhoto(data.photo??'','chat'),message=typeof data.text==='string'&&data.text.trim()===''?'':cleanText(data.text??'',1,1000);
+  if(message===null||(!message&&!photo))throw new HttpError(400,'Enter a message or attach a photo.');
   if(['rejected','cancelled'].includes(r.status))throw new HttpError(409,'This conversation is closed.');
-  const result=await db.prepare('INSERT INTO portal_messages(request_id,sender_id,text,created_at) SELECT id,?,?,? FROM portal_requests WHERE id=? AND status NOT IN (\'rejected\',\'cancelled\')').bind(who.id,message,new Date().toISOString(),id).run();
-  if(!changes(result))throw new HttpError(409,'Conversation closed.');
+  if(photo)await limit(db,'portal-photo:'+who.id,12,60);
+  // The cap and insert are one atomic statement so concurrent sends cannot overrun storage.
+  const result=await db.prepare("INSERT INTO portal_messages(request_id,sender_id,text,created_at,photo) SELECT id,?,?,?,? FROM portal_requests WHERE id=? AND status NOT IN ('rejected','cancelled') AND (?='' OR (SELECT count(*) FROM portal_messages WHERE request_id=? AND photo<>'')<20)").bind(who.id,message||'',new Date().toISOString(),photo,id,photo,id).run();
+  if(!changes(result))throw new HttpError(409,'Conversation closed or photo limit reached (20 per appointment).');
   return reply(201,{sent:true});
  }
  throw new HttpError(404,'Not found.');
@@ -289,7 +335,7 @@ export default {
    if(m==='OPTIONS')return new Response(null,{status:204,headers:headers(req)});
    if(!db)throw new HttpError(503,'Database not configured.');
    if(p.startsWith('/api/portal/'))return await portal(req,env,u);
-   if(m==='GET'&&p==='/api/health'){const cfg=await db.prepare('SELECT id FROM admin_config WHERE id=1').first();return json(req,200,{mode:'hosted',database:'connected',portalVersion:2,adminConfigured:!!cfg})}
+   if(m==='GET'&&p==='/api/health'){const cfg=await db.prepare('SELECT id FROM admin_config WHERE id=1').first();return json(req,200,{mode:'hosted',database:'connected',portalVersion:3,adminConfigured:!!cfg})}
    if(m==='GET'&&p==='/api/doctors')return json(req,200,{doctors});
    if(m==='GET'&&p==='/api/slots'){
     const id=u.searchParams.get('doctorId'),date=u.searchParams.get('date');if(!doctors.some(d=>d.id===id)||!validDate(date))throw new HttpError(400,'Choose a valid doctor and date.');

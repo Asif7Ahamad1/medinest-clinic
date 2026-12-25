@@ -12,7 +12,10 @@ This project supports Cloudflare Workers Free and D1 without any ChatGPT subscri
    npx wrangler d1 execute medinest-db --remote --file schema.sql
    npx wrangler d1 execute medinest-db --remote --file portal-schema.sql
    npx wrangler d1 execute medinest-db --remote --file setup-nonce-schema.sql
+   npx wrangler d1 execute medinest-db --remote --file photo-schema.sql
    ```
+For an existing v2.1 database, apply only photo-schema.sql once, then deploy.
+
 5. `npx wrangler deploy`. The result includes the new workers.dev URL. Set the frontend API origin in docs/portal.js and publish the docs directory to GitHub Pages.
 6. Check /api/health before directing live traffic to the Worker. Database schema files contain no live data.
 

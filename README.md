@@ -15,7 +15,7 @@ A responsive, full-stack educational doctor appointment and messaging system. Th
 | Doctor | Register with email, name, specialty and unique password; await administrator approval. After approval, see **only your assigned** patient requests, accept/decline/complete requests and respond in the appointment chat. |
 | Administrator | Owner-controlled password (no public admin registration); review all accounts, approve/suspend doctors, see all requests, read conversations, manage statuses, review previous reference-based bookings. |
 
-Chat refreshes adaptively (5–30 seconds) while a conversation is open and visible, slows down when idle, fetches only new messages, and stops when hidden. No external emails are sent; doctors' email addresses are stored privately for account login and administrator review. No real physicians are pre-created. This prevents false representation, and gives the owner control over which demo doctors patients can see.
+Patients and doctors can upload their own compact profile photo and attach up to 20 images per appointment conversation. Images are re-encoded as JPEG in the browser (profile maximum 16 KiB/192px, chat maximum 64 KiB/640px), validate dimensions and size server-side, and are only visible to authorized users. Do not upload medical or identity documents. Chat refreshes adaptively (5–30 seconds) while a conversation is open and visible, slows down when idle, fetches only new messages, and stops when hidden. No external emails are sent; doctors' email addresses are stored privately for account login and administrator review. No real physicians are pre-created. This prevents false representation, and gives the owner control over which demo doctors patients can see.
 
 ### Hosted administrator and database
 
@@ -60,6 +60,7 @@ clinic-scheduler/
 │   ├── schema.sql         Original bookings and admin schema
 │   ├── portal-schema.sql  User, session, request, message tables/indexes
 │   ├── setup-nonce-schema.sql  Single-use owner setup form tokens
+│   ├── photo-schema.sql   Additive profile/chat image migration
 │   └── tests/             Hosted API integration and security tests
 ├── db/schema.sql          Local SQLite legacy schema
 ├── portal-local.js        SQLite-to-D1 adapter; identical portal logic locally
@@ -82,7 +83,8 @@ All portal endpoints are under `/api/portal/`. GET reads, POST performs writes, 
 | GET doctors / slots | Approved doctors and available time slots (patient) |
 | GET / POST requests | Role-filtered listing and patient appointment creation |
 | POST status | Role-allowed status transition |
-| GET / POST messages | Request-bound authenticated chat |
+| GET / POST messages | Request-bound authenticated chat including compact images |
+| GET / POST profile-photo | Authorized profile picture viewing, replacement and removal |
 | GET accounts / POST approve | Administrator-only review and doctor approval |
 | POST delete-account | Password-confirmed deletion of unused demo account |
 | GET /api/admin/appointments | Administrator-only previous bookings |

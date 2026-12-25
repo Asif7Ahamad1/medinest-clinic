@@ -8,7 +8,7 @@ const base='https://backend.example';
 const origin='https://asif7ahamad1.github.io';
 const owner='owner@example.invalid';
 function mockD1(db){const prepare=sql=>{const st=db.prepare(sql);return make([]);function make(args){return{bind:(...a)=>make(a),first:async()=>st.get(...args)||null,all:async()=>({results:st.all(...args)}),run:async()=>({meta:{changes:Number(st.run(...args).changes)}})}}};return{prepare,batch:async stmts=>Promise.all(stmts.map(s=>s.run()))}}
-before(()=>{raw=new DatabaseSync(':memory:');raw.exec(readFileSync(new URL('../schema.sql',import.meta.url),'utf8'));raw.exec(readFileSync(new URL('../portal-schema.sql',import.meta.url),'utf8'));raw.exec(readFileSync(new URL('../setup-nonce-schema.sql',import.meta.url),'utf8'));env={DB:mockD1(raw),ADMIN_OWNER_EMAIL:owner,LEGACY_BOOKING_ENABLED:"true"}});
+before(()=>{raw=new DatabaseSync(':memory:');raw.exec(readFileSync(new URL('../schema.sql',import.meta.url),'utf8'));raw.exec(readFileSync(new URL('../portal-schema.sql',import.meta.url),'utf8'));raw.exec(readFileSync(new URL('../setup-nonce-schema.sql',import.meta.url),'utf8'));raw.exec(readFileSync(new URL('../photo-schema.sql',import.meta.url),'utf8'));env={DB:mockD1(raw),ADMIN_OWNER_EMAIL:owner,LEGACY_BOOKING_ENABLED:"true"}});
 after(()=>raw.close());
 const date=(()=>{let d=new Date();d.setDate(d.getDate()+1);return d.toISOString().slice(0,10)})();
 const booking={doctorId:'d1',date,time:'09:00',alias:'Fictional Tester'};
@@ -114,4 +114,34 @@ test('standalone Cloudflare workers do not trust replayed Sites identity headers
  const p=await worker.fetch(new Request(base+'/setup',{headers:{'oai-authenticated-user-id':'owner-id','oai-authenticated-user-email':owner}}),{DB:env.DB});
  assert.equal(p.status,403);
  assert.match(await p.text(),/Cloudflare dashboard/);
+});
+
+test('compact photos are role-scoped, validated, and chat supports simultaneous image messages',async()=>{
+ const prefix='/api/portal',password='photo-test-password-2026',photo='/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAAIAAgDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDnaKKK7T5M/9k=';
+ const register=(role,email)=>api(prefix+'/register',{role,email,name:'Photo QA '+role,password,specialty:'General Medicine'});
+ for(const [role,email] of [['patient','picture-p@example.invalid'],['patient','picture-other@example.invalid'],['doctor','picture-d@example.invalid']])assert.equal((await register(role,email)).status,201);
+ const login=async(role,email)=>(await api(prefix+'/login',{role,email,password})).data;
+ const patient=await login('patient','picture-p@example.invalid'),other=await login('patient','picture-other@example.invalid'),doctor=await login('doctor','picture-d@example.invalid');
+ const adm=(await api(prefix+'/admin-login',{password:'fictional-test-secret-2026'})).data.token;
+ assert.ok(adm);
+ assert.equal((await api(prefix+'/profile-photo',{photo:'PHN2Zz4='},patient.token)).status,400);
+ assert.equal((await api(prefix+'/profile-photo',{photo},patient.token)).status,200);
+ assert.equal((await api(prefix+'/profile-photo',undefined,patient.token)).data.photo,photo);
+ assert.equal((await api(prefix+'/profile-photo?userId='+patient.user.id,undefined,other.token)).status,404);
+ assert.equal((await api(prefix+'/profile-photo',{photo},doctor.token)).status,200);
+ assert.equal((await api(prefix+'/doctors',undefined,patient.token)).data.doctors.some(d=>d.id===doctor.user.id),false);
+ assert.equal((await api(prefix+'/approve',{id:doctor.user.id,approval:'approved'},adm)).status,200);
+ assert.equal((await api(prefix+'/doctors',undefined,patient.token)).data.doctors.find(d=>d.id===doctor.user.id).photo,photo);
+ const booking=(await api(prefix+'/requests',{doctorId:doctor.user.id,date,time:'10:00'},patient.token)).data.request;
+ assert.ok(booking);
+ const id=booking.id;
+ assert.equal((await api(prefix+'/profile-photo?userId='+patient.user.id,undefined,doctor.token)).data.photo,photo);
+ assert.equal((await api(prefix+'/messages',{id,text:'',photo:'PHN2Zz4='},patient.token)).status,400);
+ const results=await Promise.all([api(prefix+'/messages',{id,text:'',photo},patient.token),api(prefix+'/messages',{id,text:'Reply',photo},doctor.token)]);
+ assert.deepEqual(results.map(x=>x.status),[201,201]);
+ assert.equal((await api(prefix+'/messages?id='+id,undefined,other.token)).status,404);
+ const messages=(await api(prefix+'/messages?id='+id,undefined,adm)).data.messages;
+ assert.equal(messages.length,2);assert.equal(messages[0].photo,photo);assert.equal(messages[1].photo,photo);
+ assert.equal((await api(prefix+'/profile-photo',{photo:''},patient.token)).status,200);
+ assert.equal((await api(prefix+'/profile-photo',undefined,patient.token)).data.photo,'');
 });
