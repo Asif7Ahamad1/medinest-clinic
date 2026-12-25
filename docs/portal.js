@@ -24,7 +24,7 @@ function authMode(){
  for(const b of document.querySelectorAll('[data-role]')){const on=b.dataset.role===role;b.classList.toggle('selected',on);b.setAttribute('aria-pressed',String(on))}
  if(role==='admin')register=false;
  q('auth-title').textContent=register?'Create your '+role+' account':'Sign in to your workspace';
- q('auth-sub').textContent=register?'Register with fictional project details.':'Choose your role to continue.';
+ q('auth-sub').textContent=register?'Enter your account details.':'Choose your role to continue.';
  showField('name-field',register,true);showField('email-field',role!=='admin',true);showField('specialty-field',register&&role==='doctor',true);showField('confirm-field',register,true);
  q('auth-form').elements.password.autocomplete=register?'new-password':'current-password';
  q('auth-submit').textContent=register?'Create '+role+' account':'Sign in as '+role;
@@ -148,7 +148,7 @@ async function openChat(id){
  const panel=q('panel');panel.replaceChildren();const head=add(el('div',null,'card-row'),button('Back to requests',()=>{stopChat();renderRequests(panel)}),el('span',r.status,'chip '+r.status));
  add(panel,head,el('h2',user.role==='patient'?r.doctorName:user.role==='doctor'?r.patientName:r.patientName+' · '+r.doctorName,'spacer'),el('p','Private appointment conversation · refreshes automatically, pauses when hidden · use Refresh workspace for an immediate check'),el('div',null,'chat'));
  if(user.role!=='admin'&&!['rejected','cancelled'].includes(r.status)){
-  const form=el('form',null,'composer'),input=el('textarea');input.placeholder='Type a fictional message…';input.maxLength=1000;input.required=true;input.setAttribute('aria-label','Message');const send=el('button','Send','primary');send.type='submit';
+  const form=el('form',null,'composer'),input=el('textarea');input.placeholder='Type a message…';input.maxLength=1000;input.required=true;input.setAttribute('aria-label','Message');const send=el('button','Send','primary');send.type='submit';
   add(form,input,send);panel.append(form);form.onsubmit=async e=>{e.preventDefault();const text=input.value.trim();if(!text)return;send.disabled=true;try{await portal('/messages',{id,text});input.value='';chatDelay=5000;await refreshChat()}catch(err){dashboardError(err)}finally{send.disabled=false}};
  }else panel.append(el('p',user.role==='admin'?'Administrator view: read only.':'This conversation is closed.','muted spacer'));
  await refreshChat();
@@ -160,7 +160,7 @@ async function refreshChat(){
 }
 async function renderAccounts(panel){
  const data=await portal('/accounts?offset='+accountOffset);if(activeTab!=='accounts')return;
- panel.replaceChildren(el('h2','Accounts & doctor approvals'),el('p','Review registrations. Approve only fictional, authorized demo doctor accounts. Email ownership and professional credentials are not verified by this application.'));
+ panel.replaceChildren(el('h2','Accounts & doctor approvals'),el('p','Review registrations. Approve only authorized demo doctor accounts. Email ownership and professional credentials are not verified by this application.'));
  const list=el('div',null,'request-list');
  for(const a of data.accounts){const card=el('article',null,'account-card');add(card,add(el('div',null,'card-row'),el('strong',a.name+' · '+a.role),el('span',a.approval,'chip '+a.approval)),el('p',a.email+(a.specialty?' · '+a.specialty:'')));
  if(a.role==='doctor'){const act=el('div',null,'actions');for(const status of ['approved','rejected'])if(a.approval!==status){act.append(button(status==='approved'?'Approve doctor':'Reject / suspend',async()=>{if(!confirm('Change doctor approval to '+status+'?'))return;try{await portal('/approve',{id:a.id,approval:status});await renderAccounts(panel)}catch(e){dashboardError(e)}},status==='approved'?'primary':'danger'))}card.append(act)}

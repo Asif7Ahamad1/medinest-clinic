@@ -27,7 +27,7 @@ export function validateBooking(input){
   if(!doctors.some(d=>d.id===doctorId))return {ok:false,error:'Choose an available doctor.'};
   if(!validDate(date))return {ok:false,error:'Select a valid date between tomorrow and 30 days ahead.'};
   if(!availableTimes(doctorId,date).includes(time))return {ok:false,error:'Choose a valid appointment slot.'};
-  if(alias.length<2||alias.length>60||/[\x00-\x1f\x7f]/.test(alias))return {ok:false,error:'Enter a fictional patient name between 2 and 60 characters.'};
+  if(alias.length<2||alias.length>60||/[\x00-\x1f\x7f]/.test(alias))return {ok:false,error:'Enter a patient display name between 2 and 60 characters.'};
   return {ok:true,value:{doctorId,date,time,alias}};
 }
 export function displayDate(date){const d=new Date(date+'T12:00:00');return Number.isFinite(d.getTime())?new Intl.DateTimeFormat('en-IN',{weekday:'short',day:'numeric',month:'short',year:'numeric'}).format(d):date}

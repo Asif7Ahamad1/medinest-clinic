@@ -85,8 +85,8 @@ $('book-form').addEventListener('submit',async e=>{
 function statusBadge(status){return el('span','status-pill '+status,status)}
 function showTracked(r){
  tracked=r;const box=$('tracked');box.replaceChildren(el('h2','','Appointment details'),statusBadge(r.status));const detail=el('dl','detail-list');
- for(const [title,value] of [['Booking reference',r.reference],['Fictional patient',r.alias],['Doctor',doctorName(r.doctorId)],['Date & time',displayDate(r.date)+' · '+displayTime(r.time)]]){const block=el('div');block.append(el('dt','',title),el('dd','',value));detail.append(block)}box.append(detail);
- if(r.status==='booked'){const cancel=el('button','button danger','Cancel appointment');cancel.type='button';cancel.addEventListener('click',async()=>{if(!window.confirm('Cancel this fictional appointment?'))return;cancel.disabled=true;try{const updated=await api.cancel(trackingCredentials.reference,trackingCredentials.key);showTracked(updated);message('track-message','Appointment cancelled. The time slot is available again.')}catch(e){message('track-message',e.message);cancel.disabled=false}});box.append(cancel)}
+ for(const [title,value] of [['Booking reference',r.reference],['Sample patient',r.alias],['Doctor',doctorName(r.doctorId)],['Date & time',displayDate(r.date)+' · '+displayTime(r.time)]]){const block=el('div');block.append(el('dt','',title),el('dd','',value));detail.append(block)}box.append(detail);
+ if(r.status==='booked'){const cancel=el('button','button danger','Cancel appointment');cancel.type='button';cancel.addEventListener('click',async()=>{if(!window.confirm('Cancel this sample appointment?'))return;cancel.disabled=true;try{const updated=await api.cancel(trackingCredentials.reference,trackingCredentials.key);showTracked(updated);message('track-message','Appointment cancelled. The time slot is available again.')}catch(e){message('track-message',e.message);cancel.disabled=false}});box.append(cancel)}
 }
 $('track-form').addEventListener('submit',async e=>{e.preventDefault();trackingCredentials={reference:$('ref').value,key:$('key').value};message('track-message','Looking up…');try{showTracked(await api.lookup(trackingCredentials.reference,trackingCredentials.key));message('track-message','')}catch(e){tracked=null;$('tracked').replaceChildren(el('h2','','Booking details'),el('p','small','No appointment to show.'));message('track-message',e.message)}});
 function renderAdmin(){
@@ -97,14 +97,14 @@ function renderAdmin(){
   const tr=el('tr'),patient=el('td'),doctor=el('td','',doctorName(r.doctorId)),date=el('td'),status=el('td'),actions=el('td');
   patient.append(el('strong','',r.reference),el('small','',r.alias));date.append(el('strong','',displayDate(r.date)),el('small','',displayTime(r.time)));status.append(statusBadge(r.status));
   if(r.status==='booked'){
-   const wrap=el('div','table-actions');for(const [label,value,cls] of [['Complete','completed','outline'],['Cancel','cancelled','danger']]){const b=el('button','button '+cls,label);b.type='button';b.addEventListener('click',async()=>{if(!window.confirm(label+' this fictional appointment?'))return;b.disabled=true;try{await api.setStatus(r.reference,value);await loadAdmin();message('admin-message','Appointment updated.')}catch(err){message('admin-message',err.message);b.disabled=false}});wrap.append(b)}actions.append(wrap);
+   const wrap=el('div','table-actions');for(const [label,value,cls] of [['Complete','completed','outline'],['Cancel','cancelled','danger']]){const b=el('button','button '+cls,label);b.type='button';b.addEventListener('click',async()=>{if(!window.confirm(label+' this sample appointment?'))return;b.disabled=true;try{await api.setStatus(r.reference,value);await loadAdmin();message('admin-message','Appointment updated.')}catch(err){message('admin-message',err.message);b.disabled=false}});wrap.append(b)}actions.append(wrap);
   }else actions.textContent='—';
   tr.append(patient,doctor,date,status,actions);$('appointments').append(tr);
  }
 }
 async function loadAdmin(){
  try{adminRecords=await api.list();$('admin-login').hidden=true;$('admin-dashboard').hidden=false;$('logout').hidden=demo;
- message('admin-notice',demo?'Demo admin: fictional appointments are visible only in this browser.':remote?'Signed in · shared database records':'Signed in · local SQLite records');
+ message('admin-notice',demo?'Demo admin: sample appointments are visible only in this browser.':remote?'Signed in · shared database records':'Signed in · local SQLite records');
  renderAdmin()}catch(e){$('admin-dashboard').hidden=true;$('admin-login').hidden=false;message('login-message',e.status===401?'':e.message)}
 }
 $('login-form').addEventListener('submit',async e=>{e.preventDefault();try{await api.login($('password').value);$('password').value='';message('login-message','');await loadAdmin()}catch(err){message('login-message',err.message)}});
